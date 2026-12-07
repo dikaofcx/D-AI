@@ -52,6 +52,31 @@ jobs:
           packages: 'platform-tools'
       - name: Make Gradle wrapper executable
         run: chmod +x gradlew
+      - name: Resolve release version from version.properties
+        id: ver
+        run: |
+          get_prop() {
+            grep -E "^$1=" version.properties | head -n 1 | cut -d'=' -f2- | tr -d '\r'
+          }
+          MAJOR=$(get_prop "VERSION_MAJOR"); MAJOR=${MAJOR:-1}
+          MINOR=$(get_prop "VERSION_MINOR"); MINOR=${MINOR:-1}
+          PATCH=$(get_prop "VERSION_PATCH"); PATCH=${PATCH:-0}
+          BASE_CODE=$(get_prop "VERSION_CODE"); BASE_CODE=${BASE_CODE:-110}
+          CHANNEL=$(get_prop "RELEASE_CHANNEL"); CHANNEL=${CHANNEL:-stable}
+          SUMMARY=$(get_prop "RELEASE_SUMMARY"); SUMMARY=${SUMMARY:-D.A.I Android release}
+          FINAL_CODE=$((BASE_CODE + GITHUB_RUN_NUMBER))
+          VERSION_NAME="${MAJOR}.${MINOR}.${PATCH}.${GITHUB_RUN_NUMBER}"
+          TAG="v${MAJOR}.${MINOR}.${PATCH}-b${FINAL_CODE}"
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "DAI_VERSION_CODE=${FINAL_CODE}" >> "$GITHUB_ENV"
+          echo "DAI_VERSION_NAME=${VERSION_NAME}" >> "$GITHUB_ENV"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${FINAL_CODE}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "channel=${CHANNEL}" >> "$GITHUB_OUTPUT"
+          echo "summary=${SUMMARY}" >> "$GITHUB_OUTPUT"
       - name: Run Android unit and Robolectric tests
         run: ./gradlew :app:testDebugUnitTest --no-configuration-cache
       - name: Restore consistent CI signing keystore cache
@@ -93,18 +118,32 @@ jobs:
             echo "KEY_PASSWORD=$FALLBACK_PW" >> "$GITHUB_ENV"
           fi
       - name: Build & verify R8-minified Release APK
+        id: apk
         if: github.event_name != 'pull_request'
         run: |
           ./gradlew :app:assembleRelease --no-configuration-cache
           rm -f "${{ github.workspace }}/my-upload-key.jks"
           mkdir -p release-artifacts
           APK_SRC=$(ls app/build/outputs/apk/release/*.apk | grep -v unsigned | head -n 1)
-          APK_OUT="release-artifacts/DAI-v1.0.${{ github.run_number }}-release.apk"
+          APK_NAME="DAI-v${{ steps.ver.outputs.version_name }}-b${{ steps.ver.outputs.version_code }}-release.apk"
+          APK_OUT="release-artifacts/${APK_NAME}"
           cp "$APK_SRC" "$APK_OUT"
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
           if [ -n "$APKSIGNER" ]; then
             "$APKSIGNER" verify --verbose "$APK_OUT"
           fi
+          SHA256=$(sha256sum "$APK_OUT" | awk '{print $1}')
+          {
+            echo "### D.A.I Release Metadata"
+            echo "- **Version Name:** \`v${{ steps.ver.outputs.version_name }}\`"
+            echo "- **Version Code:** \`${{ steps.ver.outputs.version_code }}\`"
+            echo "- **Channel:** \`${{ steps.ver.outputs.channel }}\`"
+            echo "- **Package ID:** \`com.aistudio.daiassistant.dkmxpq\`"
+            echo "- **Commit:** \`${GITHUB_SHA}\`"
+            echo "- **APK:** \`${APK_NAME}\`"
+            echo "- **APK SHA-256:** \`${SHA256}\`"
+            echo "- **Summary:** ${{ steps.ver.outputs.summary }}"
+          } > release-artifacts/release-body.md
       - name: Upload Release APK workflow artifact
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
@@ -115,8 +154,9 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.0.{0}', github.run_number) }}
-          name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('D.A.I v1.0.{0}', github.run_number) }}
+          tag_name: ${{ steps.ver.outputs.release_tag }}
+          name: ${{ format('D.A.I v{0} (Build {1})', steps.ver.outputs.version_name, steps.ver.outputs.version_code) }}
+          body_path: release-artifacts/release-body.md
           generate_release_notes: true
           make_latest: true
           files: |

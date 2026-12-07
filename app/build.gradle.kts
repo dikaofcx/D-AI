@@ -1,4 +1,8 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.util.Properties
 
 plugins {
   alias(libs.plugins.android.application)
@@ -16,19 +20,50 @@ android {
     applicationId = "com.aistudio.daiassistant.dkmxpq"
     minSdk = 29
     targetSdk = 36
+
+    val versionProps = Properties().apply {
+      val propsFile = rootProject.file("version.properties")
+      if (propsFile.exists()) {
+        propsFile.inputStream().use { load(it) }
+      }
+    }
+    val propMajor = versionProps.getProperty("VERSION_MAJOR")?.trim().orEmpty().ifBlank { "1" }
+    val propMinor = versionProps.getProperty("VERSION_MINOR")?.trim().orEmpty().ifBlank { "1" }
+    val propPatch = versionProps.getProperty("VERSION_PATCH")?.trim().orEmpty().ifBlank { "0" }
+    val baseVersionCode = versionProps.getProperty("VERSION_CODE")?.trim()?.toIntOrNull() ?: 110
+    val baseVersionName = "$propMajor.$propMinor.$propPatch"
+    val releaseChannel = versionProps.getProperty("RELEASE_CHANNEL")?.trim().orEmpty().ifBlank { "stable" }
+    val releaseSummary = versionProps.getProperty("RELEASE_SUMMARY")?.trim().orEmpty()
+      .ifBlank { "D.A.I autonomous Android assistant release" }
+      .replace("\\", "\\\\")
+      .replace("\"", "\\\"")
+
     val ciRunNum = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
     val resolvedVersionCode = System.getenv("DAI_VERSION_CODE")?.toIntOrNull()
-      ?: ciRunNum?.let { 100 + it }
-      ?: 1
+      ?: ciRunNum?.let { baseVersionCode + it }
+      ?: baseVersionCode
     val resolvedVersionName = System.getenv("DAI_VERSION_NAME")?.takeIf { it.isNotBlank() }
-      ?: ciRunNum?.let { "1.0.$it" }
-      ?: "1.0.0"
+      ?: ciRunNum?.let { "$baseVersionName.$it" }
+      ?: baseVersionName
     val resolvedGithubRepo = System.getenv("GITHUB_REPOSITORY")
       ?.takeIf { it.contains("/") }
       ?: "dikacodefx/D-AI"
+    val resolvedCommitSha = System.getenv("GITHUB_SHA")
+      ?.trim()
+      ?.take(7)
+      ?.takeIf { it.isNotBlank() }
+      ?: "local"
+    val resolvedBuildDateUtc = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm 'UTC'")
+      .withZone(ZoneOffset.UTC)
+      .format(Instant.now())
+
     versionCode = resolvedVersionCode
     versionName = resolvedVersionName
     buildConfigField("String", "DEFAULT_GITHUB_REPO", "\"$resolvedGithubRepo\"")
+    buildConfigField("String", "RELEASE_CHANNEL", "\"$releaseChannel\"")
+    buildConfigField("String", "RELEASE_SUMMARY", "\"$releaseSummary\"")
+    buildConfigField("String", "GIT_COMMIT_SHA", "\"$resolvedCommitSha\"")
+    buildConfigField("String", "BUILD_DATE_UTC", "\"$resolvedBuildDateUtc\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

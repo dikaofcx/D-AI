@@ -572,14 +572,21 @@ fun SettingsScreen(
 
         item {
             DAICard(modifier = Modifier.fillMaxWidth(), reducedMotion = preferences.reducedMotion) {
-                Text("App Auto-Update (GitHub Releases)", style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(4.dp))
+                Text("App Version & Auto-Update (GitHub Releases)", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(6.dp))
                 Text(
-                    "Installed: v${BuildConfig.VERSION_NAME} • Build ${BuildConfig.VERSION_CODE}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary
+                    "Version: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) • ${BuildConfig.RELEASE_CHANNEL}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.testTag("settings_installed_version_label")
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    "Package: ${BuildConfig.APPLICATION_ID}\nCommit: ${BuildConfig.GIT_COMMIT_SHA} • Built: ${BuildConfig.BUILD_DATE_UTC}\nNotes: ${BuildConfig.RELEASE_SUMMARY}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(10.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)

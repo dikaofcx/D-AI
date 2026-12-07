@@ -58,6 +58,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.R
 import com.example.agent.AgentUiState
 import com.example.bridge.AgentEvent
@@ -237,6 +238,21 @@ fun HomeScreen(
                                 text = "$enabledProviderCount provider(s) active",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = Color(0xFFE2E8F0),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                        Surface(
+                            onClick = onOpenUpdateSettings,
+                            shape = RoundedCornerShape(50),
+                            color = Color(0x2234D399),
+                            modifier = Modifier.testTag("home_version_pill")
+                        ) {
+                            Text(
+                                text = "v${BuildConfig.VERSION_NAME} • b${BuildConfig.VERSION_CODE}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color(0xFFA7F3D0),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)

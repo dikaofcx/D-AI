@@ -643,5 +643,16 @@ class DaiCoreAndSecurityTest {
         assertNotNull(openOnlyLink)
         assertFalse(openOnlyLink?.autoDownload == true)
         assertEquals(null, com.example.update.GitHubAppUpdater.parseUpdateDeepLink("https://evil.example.com/update"))
+
+        val semverParsedCode = com.example.update.GitHubAppUpdater.parseVersionCodeFromNames(
+            tagName = "v1.1.0-b125",
+            assetName = "DAI-v1.1.0.5-b125-release.apk"
+        )
+        assertEquals(125, semverParsedCode)
+        assertTrue(com.example.update.GitHubAppUpdater.compareVersionStrings("v1.1.0.5", "1.1.0") > 0)
+        assertTrue(BuildConfig.VERSION_CODE >= 110)
+        assertTrue(BuildConfig.VERSION_NAME.isNotBlank())
+        assertTrue(BuildConfig.RELEASE_CHANNEL.isNotBlank())
+        assertTrue(BuildConfig.RELEASE_SUMMARY.isNotBlank())
     }
 }

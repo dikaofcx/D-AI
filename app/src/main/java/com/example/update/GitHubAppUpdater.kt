@@ -656,10 +656,15 @@ class GitHubAppUpdater(
         }
 
         fun parseVersionCodeFromNames(tagName: String, assetName: String): Int? {
-            // Matches CI naming like v1.0.15 or DAI-v1.0.15-release.apk -> 100 + 15 = 115
             val combined = "$tagName $assetName"
-            val ciMatch = Regex("""v?1\.0\.(\d+)""", RegexOption.IGNORE_CASE).find(combined)
-            val runNum = ciMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
+            // Matches explicit build code markers like v1.1.0-b125 or DAI-v1.1.0.5-b125-release.apk
+            val explicitBuild = Regex("""(?:-b|\bbuild[ _-]?)(\d+)\b""", RegexOption.IGNORE_CASE).find(combined)
+            val explicitCode = explicitBuild?.groupValues?.getOrNull(1)?.toIntOrNull()
+            if (explicitCode != null && explicitCode > 0) return explicitCode
+
+            // Backward compatibility with v1.0.15 / DAI-v1.0.15-release.apk -> 100 + 15 = 115
+            val legacyMatch = Regex("""v?1\.0\.(\d+)""", RegexOption.IGNORE_CASE).find(combined)
+            val runNum = legacyMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
             if (runNum != null && runNum > 0) return 100 + runNum
             return null
         }
