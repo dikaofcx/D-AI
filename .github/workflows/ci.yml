@@ -18,13 +18,15 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
       - name: Run Rust core tests
         run: cargo test --manifest-path core/Cargo.toml
       - name: Install cargo-ndk and build Android ABIs
+        env:
+          RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384"
         run: |
           cargo install cargo-ndk
-          cargo ndk -t armeabi-v7a -t arm64-v8a -o app/src/main/jniLibs build --release --manifest-path core/Cargo.toml
+          cargo ndk -t armeabi-v7a -t arm64-v8a -t x86_64 -o app/src/main/jniLibs build --release --manifest-path core/Cargo.toml
       - name: Upload native Rust jniLibs
         uses: actions/upload-artifact@v4
         with:
@@ -52,6 +54,12 @@ jobs:
         run: chmod +x gradlew
       - name: Run Android unit and Robolectric tests
         run: ./gradlew :app:testDebugUnitTest --no-configuration-cache
+      - name: Restore consistent CI signing keystore cache
+        if: github.event_name != 'pull_request' && secrets.KEYSTORE_BASE64 == ''
+        uses: actions/cache@v4
+        with:
+          path: ~/.dai-ci-keystore
+          key: dai-ci-release-keystore-v1
       - name: Prepare release signing keystore
         if: github.event_name != 'pull_request'
         env:
@@ -67,35 +75,49 @@ jobs:
             echo "KEY_PASSWORD=$SECRET_KEY_PW" >> "$GITHUB_ENV"
           else
             FALLBACK_PW="dai-ci-release-keystore"
-            keytool -genkeypair -v \
-              -keystore "$KEYSTORE_FILE" \
-              -storepass "$FALLBACK_PW" \
-              -alias upload \
-              -keypass "$FALLBACK_PW" \
-              -keyalg RSA -keysize 2048 -validity 3650 \
-              -dname "CN=D.A.I CI Release, OU=Android, O=DAI, L=Jakarta, S=ID, C=ID"
+            CACHED_DIR="$HOME/.dai-ci-keystore"
+            CACHED_KEYSTORE="$CACHED_DIR/my-upload-key.jks"
+            mkdir -p "$CACHED_DIR"
+            if [ ! -f "$CACHED_KEYSTORE" ]; then
+              keytool -genkeypair -v \
+                -keystore "$CACHED_KEYSTORE" \
+                -storepass "$FALLBACK_PW" \
+                -alias upload \
+                -keypass "$FALLBACK_PW" \
+                -keyalg RSA -keysize 2048 -sigalg SHA256withRSA -validity 3650 \
+                -dname "CN=D.A.I CI Release, OU=Android, O=DAI, L=Jakarta, S=ID, C=ID"
+            fi
+            cp "$CACHED_KEYSTORE" "$KEYSTORE_FILE"
             echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
             echo "STORE_PASSWORD=$FALLBACK_PW" >> "$GITHUB_ENV"
             echo "KEY_PASSWORD=$FALLBACK_PW" >> "$GITHUB_ENV"
           fi
-      - name: Build R8-minified Release APK
+      - name: Build & verify R8-minified Release APK
         if: github.event_name != 'pull_request'
         run: |
           ./gradlew :app:assembleRelease --no-configuration-cache
           rm -f "${{ github.workspace }}/my-upload-key.jks"
+          mkdir -p release-artifacts
+          APK_SRC=$(ls app/build/outputs/apk/release/*.apk | grep -v unsigned | head -n 1)
+          APK_OUT="release-artifacts/DAI-v1.0.${{ github.run_number }}-release.apk"
+          cp "$APK_SRC" "$APK_OUT"
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --verbose "$APK_OUT"
+          fi
       - name: Upload Release APK workflow artifact
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: dai-release-apk
-          path: app/build/outputs/apk/release/*.apk
+          path: release-artifacts/*.apk
       - name: Publish Release APK to GitHub Releases
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'latest-release' }}
-          name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'D.A.I Latest Release APK' }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.0.{0}', github.run_number) }}
+          name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('D.A.I v1.0.{0}', github.run_number) }}
           generate_release_notes: true
           make_latest: true
           files: |
-            app/build/outputs/apk/release/*.apk
+            release-artifacts/*.apk

@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.RemoveRedEye
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -81,6 +82,8 @@ import com.example.ui.theme.DaiAmber
 import com.example.ui.theme.DaiCoralRed
 import com.example.ui.theme.DaiEmerald
 import com.example.ui.theme.DaiMotion
+import com.example.update.AppUpdateUiState
+import com.example.update.GitHubAppUpdater
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -91,12 +94,15 @@ fun HomeScreen(
     recentHistory: List<TaskHistoryEntity>,
     overlayRunning: Boolean,
     reducedMotion: Boolean,
+    updateState: AppUpdateUiState = AppUpdateUiState(),
     onRunInstruction: (String) -> Unit,
     onToggleOverlay: () -> Unit,
     onNavigate: (String) -> Unit,
     onPauseResume: () -> Unit,
     onEmergencyStop: () -> Unit,
-    onActivateModel: (ModelEntity) -> Unit = {}
+    onActivateModel: (ModelEntity) -> Unit = {},
+    onDownloadUpdate: () -> Unit = {},
+    onOpenUpdateSettings: () -> Unit = {}
 ) {
     var commandText by remember { mutableStateOf("") }
     var showModelSwitcher by remember { mutableStateOf(false) }
@@ -315,6 +321,77 @@ fun HomeScreen(
                         onOpenSystemOverlay = { onNavigate(DaiRoutes.AUTOMATION) },
                         reducedMotion = reducedMotion
                     )
+                }
+            }
+        }
+
+        item(key = "home_app_update_banner") {
+            AnimatedVisibility(
+                visible = updateState.isUpdateAvailable && updateState.latestRelease != null,
+                enter = DaiMotion.springRevealEnter(reducedMotion = reducedMotion),
+                exit = DaiMotion.springRevealExit(reducedMotion = reducedMotion)
+            ) {
+                updateState.latestRelease?.let { release ->
+                    DAICard(modifier = Modifier.fillMaxWidth(), reducedMotion = reducedMotion) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.SystemUpdate,
+                                contentDescription = "App update available",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Update Available: ${release.tagName}", style = MaterialTheme.typography.titleMedium)
+                                release.apkAsset?.let { asset ->
+                                    Text(
+                                        "${asset.name} (${GitHubAppUpdater.formatBytes(asset.sizeBytes)})",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                        if (updateState.isDownloading) {
+                            Spacer(Modifier.height(8.dp))
+                            DAIProgressIndicator(
+                                progress = updateState.downloadProgress / 100f,
+                                reducedMotion = reducedMotion
+                            )
+                        }
+                        updateState.signatureWarning?.let { warning ->
+                            Spacer(Modifier.height(8.dp))
+                            Text(warning, style = MaterialTheme.typography.bodySmall, color = DaiAmber)
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            val actionLabel = when {
+                                updateState.isDownloading -> "Downloading ${updateState.downloadProgress}%"
+                                updateState.downloadedApkPath != null -> "Install APK"
+                                else -> "Download & Install"
+                            }
+                            DAIButton(
+                                text = actionLabel,
+                                onClick = onDownloadUpdate,
+                                icon = Icons.Rounded.SystemUpdate,
+                                enabled = !updateState.isDownloading,
+                                reducedMotion = reducedMotion,
+                                modifier = Modifier.weight(1f),
+                                testTag = "home_update_install_button"
+                            )
+                            DAIButton(
+                                text = "Release Info",
+                                onClick = onOpenUpdateSettings,
+                                style = DaiButtonStyle.TONAL,
+                                reducedMotion = reducedMotion,
+                                modifier = Modifier.weight(1f),
+                                testTag = "home_update_details_button"
+                            )
+                        }
+                    }
                 }
             }
         }

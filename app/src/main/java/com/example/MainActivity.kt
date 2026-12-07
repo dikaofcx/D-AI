@@ -397,6 +397,7 @@ fun DaiAppRoot(vm: DaiViewModel) {
                                             val models by vm.models.collectAsStateWithLifecycle()
                                             val history by vm.history.collectAsStateWithLifecycle()
                                             val overlayRunning by vm.overlayRunning.collectAsStateWithLifecycle()
+                                            val updateState by vm.updateState.collectAsStateWithLifecycle()
                                             HomeScreen(
                                                 agentState = agentState,
                                                 providers = providers,
@@ -404,6 +405,7 @@ fun DaiAppRoot(vm: DaiViewModel) {
                                                 recentHistory = history,
                                                 overlayRunning = overlayRunning,
                                                 reducedMotion = prefs.reducedMotion,
+                                                updateState = updateState,
                                                 onRunInstruction = { vm.submitCommand(it) },
                                                 onToggleOverlay = {
                                                     if (!vm.toggleFloatingOverlay()) {
@@ -419,7 +421,15 @@ fun DaiAppRoot(vm: DaiViewModel) {
                                                     }
                                                 },
                                                 onEmergencyStop = { vm.orchestrator.cancelTask(emergency = true) },
-                                                onActivateModel = { vm.activateModel(it) }
+                                                onActivateModel = { vm.activateModel(it) },
+                                                onDownloadUpdate = {
+                                                    if (updateState.downloadedApkPath != null) {
+                                                        vm.installDownloadedApk()
+                                                    } else {
+                                                        vm.downloadAndInstallUpdate()
+                                                    }
+                                                },
+                                                onOpenUpdateSettings = { navigateTo(DaiRoutes.SETTINGS) }
                                             )
                                         }
                                         composable(DaiRoutes.AGENT) {
@@ -571,14 +581,21 @@ fun DaiAppRoot(vm: DaiViewModel) {
                                         }
                                         composable(DaiRoutes.SETTINGS) {
                                             val agentState by vm.orchestrator.state.collectAsStateWithLifecycle()
+                                            val updateState by vm.updateState.collectAsStateWithLifecycle()
                                             SettingsScreen(
                                                 preferences = prefs,
                                                 runtimeEngineLabel = agentState.runtimeEngineLabel,
+                                                updateState = updateState,
                                                 onThemeChange = { vm.setThemeMode(it) },
                                                 onSendScreenshotsChange = { vm.setSendScreenshotsToVision(it) },
                                                 onConfirmHighImpactChange = { vm.setConfirmHighImpact(it) },
                                                 onReducedMotionChange = { vm.setReducedMotion(it) },
                                                 onRetentionDaysChange = { vm.setRetentionDays(it) },
+                                                onGithubRepoChange = { vm.setGithubRepoSlug(it) },
+                                                onAutoCheckUpdatesChange = { vm.setAutoCheckUpdates(it) },
+                                                onCheckForUpdates = { vm.checkForAppUpdates(silent = false) },
+                                                onDownloadAndInstallUpdate = { vm.downloadAndInstallUpdate() },
+                                                onInstallDownloadedApk = { vm.installDownloadedApk() },
                                                 onWipeVault = { vm.wipeEncryptedVault() }
                                             )
                                         }

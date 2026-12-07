@@ -33,6 +33,7 @@ import com.example.providers.MultiProviderClient
 import com.example.security.AppPreferencesStore
 import com.example.security.EncryptedCredentialStore
 import com.example.translation.TranslationEngine
+import com.example.update.GitHubAppUpdater
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -671,6 +672,7 @@ class DaiAppContainer(context: Context) {
     val permissionMonitor = PermissionMonitor(context)
     val captureManager = ScreenCaptureManager(context)
     val browserAdapter = InternalWebViewBrowserAdapter()
+    val appUpdater = GitHubAppUpdater(context.applicationContext)
     val driver = AndroidAgentDriver(context.applicationContext, permissionMonitor, captureManager, browserAdapter)
     val orchestrator = AgentOrchestrator(
         repository = repository,

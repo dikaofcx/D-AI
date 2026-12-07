@@ -36,7 +36,10 @@ data class DaiPreferences(
     val overlayLogoVisible: Boolean = true,
     val overlayExpandedDefault: Boolean = false,
     val translationSourceLang: String = "Auto",
-    val translationTargetLang: String = "Indonesian"
+    val translationTargetLang: String = "Indonesian",
+    val githubRepoSlug: String = com.example.BuildConfig.DEFAULT_GITHUB_REPO,
+    val autoCheckUpdates: Boolean = true,
+    val lastInstalledReleaseAssetId: Long = 0L
 )
 
 class AppPreferencesStore(private val context: Context) {
@@ -57,6 +60,9 @@ class AppPreferencesStore(private val context: Context) {
         val OVERLAY_EXPANDED = booleanPreferencesKey("overlay_expanded")
         val TRANSLATION_SOURCE = stringPreferencesKey("translation_source")
         val TRANSLATION_TARGET = stringPreferencesKey("translation_target")
+        val GITHUB_REPO_SLUG = stringPreferencesKey("github_repo_slug")
+        val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
+        val LAST_RELEASE_ASSET_ID = androidx.datastore.preferences.core.longPreferencesKey("last_release_asset_id")
     }
 
     val preferences: Flow<DaiPreferences> = context.daiDataStore.data.map { prefs ->
@@ -78,7 +84,10 @@ class AppPreferencesStore(private val context: Context) {
             overlayLogoVisible = prefs[Keys.OVERLAY_LOGO_VISIBLE] ?: true,
             overlayExpandedDefault = prefs[Keys.OVERLAY_EXPANDED] ?: false,
             translationSourceLang = prefs[Keys.TRANSLATION_SOURCE] ?: "Auto",
-            translationTargetLang = prefs[Keys.TRANSLATION_TARGET] ?: "Indonesian"
+            translationTargetLang = prefs[Keys.TRANSLATION_TARGET] ?: "Indonesian",
+            githubRepoSlug = prefs[Keys.GITHUB_REPO_SLUG]?.takeIf { it.isNotBlank() } ?: com.example.BuildConfig.DEFAULT_GITHUB_REPO,
+            autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
+            lastInstalledReleaseAssetId = prefs[Keys.LAST_RELEASE_ASSET_ID] ?: 0L
         )
     }
 
@@ -139,6 +148,24 @@ class AppPreferencesStore(private val context: Context) {
         context.daiDataStore.edit {
             it[Keys.TRANSLATION_SOURCE] = source
             it[Keys.TRANSLATION_TARGET] = target
+        }
+    }
+
+    suspend fun setGithubRepoSlug(slug: String) {
+        context.daiDataStore.edit {
+            it[Keys.GITHUB_REPO_SLUG] = slug.trim()
+        }
+    }
+
+    suspend fun setAutoCheckUpdates(enabled: Boolean) {
+        context.daiDataStore.edit {
+            it[Keys.AUTO_CHECK_UPDATES] = enabled
+        }
+    }
+
+    suspend fun setLastInstalledReleaseAssetId(assetId: Long) {
+        context.daiDataStore.edit {
+            it[Keys.LAST_RELEASE_ASSET_ID] = assetId
         }
     }
 }

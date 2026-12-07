@@ -16,8 +16,19 @@ android {
     applicationId = "com.aistudio.daiassistant.dkmxpq"
     minSdk = 29
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0.0"
+    val ciRunNum = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
+    val resolvedVersionCode = System.getenv("DAI_VERSION_CODE")?.toIntOrNull()
+      ?: ciRunNum?.let { 100 + it }
+      ?: 1
+    val resolvedVersionName = System.getenv("DAI_VERSION_NAME")?.takeIf { it.isNotBlank() }
+      ?: ciRunNum?.let { "1.0.$it" }
+      ?: "1.0.0"
+    val resolvedGithubRepo = System.getenv("GITHUB_REPOSITORY")
+      ?.takeIf { it.contains("/") }
+      ?: "dikacodefx/D-AI"
+    versionCode = resolvedVersionCode
+    versionName = resolvedVersionName
+    buildConfigField("String", "DEFAULT_GITHUB_REPO", "\"$resolvedGithubRepo\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

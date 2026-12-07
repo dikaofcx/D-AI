@@ -18,6 +18,8 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -32,7 +34,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.data.local.ExecutionEventEntity
 import com.example.data.local.MemoryEntity
 import com.example.data.local.TaskHistoryEntity
@@ -45,11 +49,15 @@ import com.example.ui.components.DAIButton
 import com.example.ui.components.DAICard
 import com.example.ui.components.DAIFloatingPillChip
 import com.example.ui.components.DAIModal
+import com.example.ui.components.DAIProgressIndicator
 import com.example.ui.components.DAITaskCard
 import com.example.ui.components.DAITextField
 import com.example.ui.components.DaiButtonStyle
 import com.example.ui.components.LocalDockBottomPadding
+import com.example.ui.theme.DaiAmber
 import com.example.ui.theme.DaiEmerald
+import com.example.update.AppUpdateUiState
+import com.example.update.GitHubAppUpdater
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -451,14 +459,21 @@ fun HistoryScreen(
 fun SettingsScreen(
     preferences: DaiPreferences,
     runtimeEngineLabel: String,
+    updateState: AppUpdateUiState = AppUpdateUiState(),
     onThemeChange: (ThemeMode) -> Unit,
     onSendScreenshotsChange: (Boolean) -> Unit,
     onConfirmHighImpactChange: (Boolean) -> Unit,
     onReducedMotionChange: (Boolean) -> Unit,
     onRetentionDaysChange: (Int) -> Unit,
+    onGithubRepoChange: (String) -> Unit = {},
+    onAutoCheckUpdatesChange: (Boolean) -> Unit = {},
+    onCheckForUpdates: () -> Unit = {},
+    onDownloadAndInstallUpdate: () -> Unit = {},
+    onInstallDownloadedApk: () -> Unit = {},
     onWipeVault: () -> Unit
 ) {
     var confirmWipe by remember { mutableStateOf(false) }
+    var repoDraft by remember(preferences.githubRepoSlug) { mutableStateOf(preferences.githubRepoSlug) }
     if (confirmWipe) {
         DAIModal(
             title = "Wipe Encrypted Credential Vault?",
@@ -540,6 +555,135 @@ fun SettingsScreen(
                     onValueChange = { onRetentionDaysChange(it.roundToInt()) },
                     valueRange = 1f..90f
                 )
+            }
+        }
+
+        item {
+            DAICard(modifier = Modifier.fillMaxWidth(), reducedMotion = preferences.reducedMotion) {
+                Text("App Auto-Update (GitHub Releases)", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Installed: v${BuildConfig.VERSION_NAME} • Build ${BuildConfig.VERSION_CODE}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    DAITextField(
+                        value = repoDraft,
+                        onValueChange = { repoDraft = it },
+                        label = "GitHub Repository (owner/repo)",
+                        placeholder = "dikacodefx/D-AI",
+                        modifier = Modifier.weight(1f),
+                        testTag = "settings_github_repo_input"
+                    )
+                    DAIButton(
+                        text = "Save",
+                        onClick = { onGithubRepoChange(repoDraft) },
+                        style = DaiButtonStyle.TONAL,
+                        enabled = repoDraft.trim() != preferences.githubRepoSlug &&
+                            GitHubAppUpdater.isValidRepoSlug(repoDraft),
+                        reducedMotion = preferences.reducedMotion,
+                        testTag = "settings_github_repo_save_button"
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Auto-check GitHub Releases on startup", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Silently check for newer signed APKs when D.A.I starts.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = preferences.autoCheckUpdates,
+                        onCheckedChange = onAutoCheckUpdatesChange,
+                        modifier = Modifier.testTag("settings_auto_update_switch")
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = updateState.error ?: updateState.statusMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (updateState.error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (updateState.isChecking || updateState.isDownloading) {
+                    Spacer(Modifier.height(8.dp))
+                    DAIProgressIndicator(
+                        progress = if (updateState.isDownloading) updateState.downloadProgress / 100f else null,
+                        reducedMotion = preferences.reducedMotion
+                    )
+                }
+                updateState.latestRelease?.let { release ->
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "${release.releaseName} (${release.tagName})" +
+                            (release.apkAsset?.let { " • ${it.name} (${GitHubAppUpdater.formatBytes(it.sizeBytes)})" } ?: ""),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (release.body.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = release.body.trim(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                updateState.signatureWarning?.let { warning ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = warning,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = DaiAmber
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    DAIButton(
+                        text = if (updateState.isChecking) "Checking..." else "Check Now",
+                        onClick = onCheckForUpdates,
+                        style = DaiButtonStyle.TONAL,
+                        icon = Icons.Rounded.Refresh,
+                        enabled = !updateState.isChecking && !updateState.isDownloading,
+                        reducedMotion = preferences.reducedMotion,
+                        modifier = Modifier.weight(1f),
+                        testTag = "settings_update_check_button"
+                    )
+                    val downloadedReady = updateState.downloadedApkPath != null
+                    val canTriggerAction = downloadedReady ||
+                        (updateState.latestRelease?.apkAsset != null && !updateState.isDownloading)
+                    val installButtonText = when {
+                        updateState.isDownloading -> "Downloading ${updateState.downloadProgress}%"
+                        downloadedReady && updateState.needsUnknownSourcesPermission -> "Grant Install Permission"
+                        downloadedReady -> "Install Downloaded APK"
+                        updateState.isUpdateAvailable -> "Download & Install APK"
+                        else -> "Re-download Release APK"
+                    }
+                    DAIButton(
+                        text = installButtonText,
+                        onClick = {
+                            if (downloadedReady) onInstallDownloadedApk() else onDownloadAndInstallUpdate()
+                        },
+                        icon = Icons.Rounded.SystemUpdate,
+                        enabled = canTriggerAction && !updateState.isChecking,
+                        reducedMotion = preferences.reducedMotion,
+                        modifier = Modifier.weight(1f),
+                        testTag = "settings_update_install_button"
+                    )
+                }
             }
         }
 

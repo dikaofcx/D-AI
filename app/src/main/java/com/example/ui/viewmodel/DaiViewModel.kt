@@ -20,11 +20,13 @@ import com.example.security.DaiPreferences
 import com.example.security.ThemeMode
 import com.example.service.DaiForegroundService
 import com.example.translation.TranslationSegment
+import com.example.update.AppUpdateUiState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -127,6 +129,7 @@ class DaiViewModel(application: Application) : AndroidViewModel(application) {
     val overlayRunning: StateFlow<Boolean> = FloatingOverlayService.isRunning
     val accessibilityConnected: StateFlow<Boolean> = DaiAccessibilityService.isConnected
     val captureActive: StateFlow<Boolean> = captureManager.isStealthVisionConnected
+    val updateState: StateFlow<AppUpdateUiState> = container.appUpdater.state
 
     private val _testingProviderId = MutableStateFlow<String?>(null)
     val testingProviderId: StateFlow<String?> = _testingProviderId.asStateFlow()
@@ -142,10 +145,21 @@ class DaiViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         refreshPermissions()
+        viewModelScope.launch {
+            val loadedPrefs = prefsStore.preferences.first()
+            if (loadedPrefs.autoCheckUpdates) {
+                container.appUpdater.checkForUpdates(
+                    repoSlug = loadedPrefs.githubRepoSlug,
+                    lastInstalledAssetId = loadedPrefs.lastInstalledReleaseAssetId,
+                    silent = true
+                )
+            }
+        }
     }
 
     fun refreshPermissions() {
         permissionMonitor.refresh(captureManager.isStealthVisionAvailable())
+        container.appUpdater.refreshInstallPermissionFlag()
     }
 
     fun clearSnackbar() {
@@ -492,5 +506,61 @@ class DaiViewModel(application: Application) : AndroidViewModel(application) {
     fun wipeEncryptedVault() {
         container.credentialStore.clearAll()
         showMessage("All encrypted API keys wiped from vault.")
+    }
+
+    fun setGithubRepoSlug(slug: String) {
+        viewModelScope.launch {
+            prefsStore.setGithubRepoSlug(slug)
+            showMessage("GitHub update repository saved.")
+        }
+    }
+
+    fun setAutoCheckUpdates(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.setAutoCheckUpdates(enabled) }
+    }
+
+    fun checkForAppUpdates(silent: Boolean = false) {
+        viewModelScope.launch {
+            val currentPrefs = prefsStore.preferences.first()
+            val res = container.appUpdater.checkForUpdates(
+                repoSlug = currentPrefs.githubRepoSlug,
+                lastInstalledAssetId = currentPrefs.lastInstalledReleaseAssetId,
+                silent = silent
+            )
+            if (!silent) {
+                res.onFailure { err ->
+                    showMessage(err.message ?: "Could not check GitHub Releases.")
+                }
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate() {
+        viewModelScope.launch {
+            val currentPrefs = prefsStore.preferences.first()
+            val release = updateState.value.latestRelease
+                ?: container.appUpdater.checkForUpdates(
+                    repoSlug = currentPrefs.githubRepoSlug,
+                    lastInstalledAssetId = currentPrefs.lastInstalledReleaseAssetId,
+                    silent = false
+                ).getOrNull()
+                ?: return@launch
+
+            val dl = container.appUpdater.downloadAndVerifyLatestApk(release)
+            dl.onSuccess { file ->
+                release.apkAsset?.id?.takeIf { it > 0L }?.let { assetId ->
+                    prefsStore.setLastInstalledReleaseAssetId(assetId)
+                }
+                container.appUpdater.launchInstaller(file.absolutePath)
+            }.onFailure { err ->
+                showMessage(err.message ?: "Failed to download release APK.")
+            }
+        }
+    }
+
+    fun installDownloadedApk() {
+        container.appUpdater.launchInstaller().onFailure { err ->
+            showMessage(err.message ?: "Unable to launch APK installer.")
+        }
     }
 }

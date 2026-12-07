@@ -571,4 +571,65 @@ class DaiCoreAndSecurityTest {
             assertTrue("Missing ${tool.name} in AUTONOMOUS_TOOLS_SPEC", spec.contains(tool.name))
         }
     }
+
+    @Test
+    fun githubAppUpdaterParsesReleasesValidatesUrlsAndComparesVersions() {
+        assertTrue(com.example.update.GitHubAppUpdater.isValidRepoSlug("dikacodefx/D-AI"))
+        assertFalse(com.example.update.GitHubAppUpdater.isValidRepoSlug("https://github.com/dikacodefx/D-AI"))
+        assertFalse(com.example.update.GitHubAppUpdater.isValidRepoSlug("onlyowner"))
+
+        assertTrue(com.example.update.GitHubAppUpdater.isAllowedDownloadUrl("https://github.com/dikacodefx/D-AI/releases/download/v1.0.12/DAI-v1.0.12-release.apk"))
+        assertTrue(com.example.update.GitHubAppUpdater.isAllowedDownloadUrl("https://objects.githubusercontent.com/github-production-release-asset/123.apk"))
+        assertFalse(com.example.update.GitHubAppUpdater.isAllowedDownloadUrl("http://github.com/dikacodefx/D-AI/app.apk"))
+        assertFalse(com.example.update.GitHubAppUpdater.isAllowedDownloadUrl("https://evil.example.com/fake.apk"))
+
+        val releaseJson = """
+            {
+              "tag_name": "v1.0.12",
+              "name": "D.A.I Release v1.0.12",
+              "body": "Signed release build with auto-updater.",
+              "html_url": "https://github.com/dikacodefx/D-AI/releases/tag/v1.0.12",
+              "published_at": "2026-12-07T00:00:00Z",
+              "assets": [
+                {
+                  "id": 201,
+                  "name": "DAI-unsigned.apk",
+                  "browser_download_url": "https://github.com/dikacodefx/D-AI/releases/download/v1.0.12/DAI-unsigned.apk",
+                  "size": 10240000
+                },
+                {
+                  "id": 202,
+                  "name": "DAI-v1.0.12-release.apk",
+                  "browser_download_url": "https://github.com/dikacodefx/D-AI/releases/download/v1.0.12/DAI-v1.0.12-release.apk",
+                  "size": 15728640
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = com.example.update.GitHubAppUpdater.parseReleaseJson(releaseJson)
+        assertEquals("v1.0.12", parsed.tagName)
+        assertEquals(112, parsed.parsedVersionCode)
+        assertNotNull(parsed.apkAsset)
+        assertEquals(202L, parsed.apkAsset?.id)
+        assertEquals("DAI-v1.0.12-release.apk", parsed.apkAsset?.name)
+
+        assertTrue(
+            com.example.update.GitHubAppUpdater.isRemoteReleaseNewer(
+                release = parsed,
+                installedVersionCode = 110,
+                installedVersionName = "1.0.10",
+                lastInstalledAssetId = 0L
+            )
+        )
+        assertFalse(
+            com.example.update.GitHubAppUpdater.isRemoteReleaseNewer(
+                release = parsed,
+                installedVersionCode = 112,
+                installedVersionName = "1.0.12",
+                lastInstalledAssetId = 202L
+            )
+        )
+        assertTrue(com.example.update.GitHubAppUpdater.compareVersionStrings("v1.0.12", "1.0.9") > 0)
+        assertEquals(0, com.example.update.GitHubAppUpdater.compareVersionStrings("1.0.12", "v1.0.12"))
+    }
 }
