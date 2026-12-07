@@ -28,14 +28,35 @@ jobs:
       - name: Rust tests
         run: cargo test --workspace
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install NDK
-        run: sdkmanager "ndk;27.0.12077973" "platforms;android-35" "build-tools;35.0.0"
+      - name: Ensure Android SDK and NDK
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK" ]; then
+            echo "Android SDK not found at $SDK" >&2
+            exit 1
+          fi
+          SM="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SM" ]; then
+            SM="$(find "$SDK" -type f -name sdkmanager | head -n 1)"
+          fi
+          if [ -z "$SM" ]; then
+            echo "sdkmanager not found under $SDK" >&2
+            exit 1
+          fi
+          yes 2>/dev/null | "$SM" --sdk_root="$SDK" --licenses >/dev/null 2>&1 || true
+          if [ ! -d "$SDK/ndk/27.0.12077973" ]; then
+            "$SM" --sdk_root="$SDK" --install "ndk;27.0.12077973"
+          fi
+          if [ ! -d "$SDK/platforms/android-35" ]; then
+            "$SM" --sdk_root="$SDK" --install "platforms;android-35"
+          fi
+          if ! ls "$SDK/build-tools/35."* >/dev/null 2>&1; then
+            "$SM" --sdk_root="$SDK" --install "build-tools;35.0.0"
+          fi
 
       - name: Build Rust core for Android
-        run: ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/27.0.12077973" ./scripts/build-rust.sh
+        run: ANDROID_NDK_HOME="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/ndk/27.0.12077973" ./scripts/build-rust.sh
 
       - name: Unit tests and debug APK
         working-directory: android
