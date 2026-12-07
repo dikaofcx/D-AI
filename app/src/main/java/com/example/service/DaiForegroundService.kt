@@ -33,7 +33,6 @@ class DaiForegroundService : Service() {
             }
             ACTION_EMERGENCY_STOP -> {
                 app?.container?.orchestrator?.cancelTask(emergency = true)
-                app?.container?.captureManager?.stopProjection()
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -43,19 +42,13 @@ class DaiForegroundService : Service() {
             }
         }
 
-        val withProjection = intent?.getBooleanExtra(EXTRA_MEDIA_PROJECTION, false) == true
         val notification = buildNotification(
             title = "D.A.I Autonomous Engine Active",
-            body = if (withProjection) "Screen observation & agent execution ready" else "Agent execution & controls available"
+            body = "Stealth screen execution & quick controls ready"
         )
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val fgsType = if (withProjection) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-            } else {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            }
-            startForeground(NOTIFICATION_ID, notification, fgsType)
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
@@ -113,11 +106,9 @@ class DaiForegroundService : Service() {
         const val ACTION_PAUSE_OR_RESUME = "com.example.dai.PAUSE_RESUME"
         const val ACTION_EMERGENCY_STOP = "com.example.dai.EMERGENCY_STOP"
         const val ACTION_STOP_SERVICE = "com.example.dai.STOP_SERVICE"
-        const val EXTRA_MEDIA_PROJECTION = "extra_media_projection"
 
-        fun start(context: Context, withMediaProjection: Boolean = false) {
+        fun start(context: Context) {
             val intent = Intent(context, DaiForegroundService::class.java)
-                .putExtra(EXTRA_MEDIA_PROJECTION, withMediaProjection)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {

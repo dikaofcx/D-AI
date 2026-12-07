@@ -66,6 +66,62 @@ class ProviderRouter {
     }
 }
 
+data class ModelPreset(
+    val modelName: String,
+    val displayName: String,
+    val supportsVision: Boolean = true,
+    val supportsToolCalling: Boolean = true,
+    val contextWindowTokens: Int = 128_000,
+    val defaultTaskCategory: TaskCategory = TaskCategory.GENERAL_REASONING
+)
+
+object ProviderModelCatalog {
+    fun presetsFor(providerType: ProviderType): List<ModelPreset> = when (providerType) {
+        ProviderType.GEMINI -> listOf(
+            ModelPreset("gemini-2.5-flash", "Gemini 2.5 Flash", true, true, 1_000_000, TaskCategory.GENERAL_REASONING),
+            ModelPreset("gemini-2.5-pro", "Gemini 2.5 Pro", true, true, 1_000_000, TaskCategory.COMPLEX_PLANNING),
+            ModelPreset("gemini-2.5-flash-lite", "Gemini 2.5 Flash Lite", true, true, 1_000_000, TaskCategory.LIGHTWEIGHT_COMMAND),
+            ModelPreset("gemini-2.0-flash", "Gemini 2.0 Flash", true, true, 1_000_000, TaskCategory.VISION_ANALYSIS)
+        )
+        ProviderType.OPENAI -> listOf(
+            ModelPreset("gpt-4o-mini", "GPT-4o Mini", true, true, 128_000, TaskCategory.GENERAL_REASONING),
+            ModelPreset("gpt-4o", "GPT-4o", true, true, 128_000, TaskCategory.VISION_ANALYSIS),
+            ModelPreset("gpt-4.1-mini", "GPT-4.1 Mini", true, true, 1_000_000, TaskCategory.GENERAL_REASONING),
+            ModelPreset("o4-mini", "o4-mini", true, true, 200_000, TaskCategory.COMPLEX_PLANNING)
+        )
+        ProviderType.ANTHROPIC -> listOf(
+            ModelPreset("claude-3-5-sonnet-latest", "Claude 3.5 Sonnet", true, true, 200_000, TaskCategory.COMPLEX_PLANNING),
+            ModelPreset("claude-3-7-sonnet-latest", "Claude 3.7 Sonnet", true, true, 200_000, TaskCategory.GENERAL_REASONING),
+            ModelPreset("claude-3-5-haiku-latest", "Claude 3.5 Haiku", true, true, 200_000, TaskCategory.LIGHTWEIGHT_COMMAND)
+        )
+        ProviderType.OPENROUTER -> listOf(
+            ModelPreset("google/gemini-2.5-flash", "Gemini 2.5 Flash (OR)", true, true, 1_000_000, TaskCategory.GENERAL_REASONING),
+            ModelPreset("openai/gpt-4o-mini", "GPT-4o Mini (OR)", true, true, 128_000, TaskCategory.GENERAL_REASONING),
+            ModelPreset("anthropic/claude-3.5-sonnet", "Claude 3.5 Sonnet (OR)", true, true, 200_000, TaskCategory.COMPLEX_PLANNING),
+            ModelPreset("deepseek/deepseek-chat", "DeepSeek Chat (OR)", false, true, 128_000, TaskCategory.GENERAL_REASONING)
+        )
+        ProviderType.OPENAI_COMPATIBLE -> listOf(
+            ModelPreset("llama-3.3-70b-versatile", "Llama 3.3 70B", false, true, 128_000, TaskCategory.GENERAL_REASONING),
+            ModelPreset("deepseek-chat", "DeepSeek Chat", false, true, 128_000, TaskCategory.GENERAL_REASONING),
+            ModelPreset("qwen-2.5-72b-instruct", "Qwen 2.5 72B", false, true, 128_000, TaskCategory.TRANSLATION)
+        )
+        ProviderType.LOCAL -> listOf(
+            ModelPreset("llama3.2", "Llama 3.2 (Local)", false, true, 32_000, TaskCategory.GENERAL_REASONING),
+            ModelPreset("qwen2.5:7b", "Qwen 2.5 7B (Local)", false, true, 32_000, TaskCategory.LIGHTWEIGHT_COMMAND),
+            ModelPreset("gemma3:4b", "Gemma 3 4B (Local)", true, true, 32_000, TaskCategory.VISION_ANALYSIS),
+            ModelPreset("llava:7b", "LLaVA 7B Vision", true, false, 16_000, TaskCategory.VISION_ANALYSIS)
+        )
+        ProviderType.CUSTOM -> listOf(
+            ModelPreset("custom-model", "Custom Endpoint Model", true, true, 128_000, TaskCategory.GENERAL_REASONING)
+        )
+    }
+
+    fun presetsForTypeName(typeName: String): List<ModelPreset> {
+        val type = runCatching { ProviderType.valueOf(typeName) }.getOrDefault(ProviderType.CUSTOM)
+        return presetsFor(type)
+    }
+}
+
 class MultiProviderClient {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 

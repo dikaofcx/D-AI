@@ -562,7 +562,8 @@ fun DAIProviderCard(
     onTestConnection: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
-    isTesting: Boolean = false
+    isTesting: Boolean = false,
+    modelSection: (@Composable () -> Unit)? = null
 ) {
     DAICard(modifier = Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -613,6 +614,10 @@ fun DAIProviderCard(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
+        }
+        if (modelSection != null) {
+            Spacer(Modifier.height(10.dp))
+            modelSection()
         }
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

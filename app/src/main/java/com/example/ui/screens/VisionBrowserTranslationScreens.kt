@@ -8,11 +8,16 @@ import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import java.io.ByteArrayInputStream
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -86,11 +91,28 @@ fun BrowserScreen(
     var urlInput by remember(browserState.currentUrl) { mutableStateOf(browserState.currentUrl) }
     var webViewGeneration by remember { mutableIntStateOf(0) }
     var rendererCrashNotice by remember { mutableStateOf<String?>(null) }
+    var activeWebView by remember { mutableStateOf<WebView?>(null) }
     val scope = rememberCoroutineScope()
 
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        runCatching { activeWebView?.onPause() }
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        runCatching { activeWebView?.onResume() }
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-            Text("D.A.I Browser Agent", style = MaterialTheme.typography.headlineSmall)
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Browser Agent", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                DAIFloatingPillChip(
+                    label = if (browserState.liteMode) "Lite ON" else "Full",
+                    selected = browserState.liteMode,
+                    onClick = { browserAdapter.toggleLiteMode() },
+                    reducedMotion = reducedMotion,
+                    testTag = "browser_lite_mode_chip"
+                )
+            }
             Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 DAITextField(
@@ -113,8 +135,8 @@ fun BrowserScreen(
             Spacer(Modifier.height(6.dp))
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { browserAdapter.goBack() }, enabled = browserState.canGoBack) {
@@ -201,6 +223,7 @@ fun BrowserScreen(
                     { wv: WebView ->
                         if (wv.tag != "dai_webview_destroyed") {
                             wv.tag = "dai_webview_destroyed"
+                            if (activeWebView === wv) activeWebView = null
                             browserAdapter.detachWebView(wv)
                             runCatching { wv.onPause() }
                             runCatching { wv.stopLoading() }
@@ -213,21 +236,47 @@ fun BrowserScreen(
                 AndroidView(
                     factory = { ctx ->
                         WebView(ctx).apply {
+                            activeWebView = this
                             layoutParams = ViewGroup.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.MATCH_PARENT
                             )
-                            settings.javaScriptEnabled = true
-                            settings.domStorageEnabled = true
-                            settings.allowFileAccess = false
-                            settings.allowContentAccess = false
+                            settings.apply {
+                                javaScriptEnabled = true
+                                domStorageEnabled = true
+                                databaseEnabled = false
+                                allowFileAccess = false
+                                allowContentAccess = false
+                                setGeolocationEnabled(false)
+                                mediaPlaybackRequiresUserGesture = true
+                                setSupportMultipleWindows(false)
+                                setNeedInitialFocus(false)
+                                builtInZoomControls = true
+                                displayZoomControls = false
+                                useWideViewPort = true
+                                loadWithOverviewMode = true
+                                cacheMode = WebSettings.LOAD_DEFAULT
+                                loadsImagesAutomatically = !browserState.liteMode
+                                blockNetworkImage = browserState.liteMode
+                            }
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
+                                setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, true)
                             }
                             webViewClient = object : WebViewClient() {
                                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                                     val scheme = request?.url?.scheme.orEmpty()
                                     return scheme != "http" && scheme != "https"
+                                }
+
+                                override fun shouldInterceptRequest(
+                                    view: WebView?,
+                                    request: WebResourceRequest?
+                                ): WebResourceResponse? {
+                                    val reqUrl = request?.url?.toString().orEmpty()
+                                    if (reqUrl.isNotBlank() && browserAdapter.shouldBlockLightweightRequest(reqUrl)) {
+                                        return WebResourceResponse("text/plain", "utf-8", 204, "No Content", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+                                    }
+                                    return null
                                 }
 
                                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
@@ -255,7 +304,6 @@ fun BrowserScreen(
                                     val crashed = detail?.didCrash() == true
                                     view?.let { wv -> destroySafely(wv) }
                                     if (webViewGeneration == 0) {
-                                        // Auto-recover once cleanly without tearing down the app
                                         webViewGeneration++
                                     } else {
                                         rendererCrashNotice = if (crashed) {
@@ -316,8 +364,7 @@ fun ScreenVisionScreen(
     accessibilityConnected: Boolean,
     sendScreenshotsEnabled: Boolean,
     onObserveScreen: () -> Unit,
-    onRequestCaptureConsent: () -> Unit,
-    onStopCapture: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
     onPickPhotoForOcr: (android.net.Uri) -> Unit,
     onAnalyzeWithAi: () -> Unit,
     reducedMotion: Boolean = false
@@ -336,7 +383,7 @@ fun ScreenVisionScreen(
         item {
             Text("Screen Vision & OCR", style = MaterialTheme.typography.headlineMedium)
             Text(
-                if (sendScreenshotsEnabled) "Vision mode: compressed frames may be sent to vision-capable models."
+                if (sendScreenshotsEnabled) "Stealth Vision mode: silent Accessibility frames may be sent to vision models."
                 else "Privacy text-only mode: only extracted Accessibility & OCR text is sent.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -345,11 +392,11 @@ fun ScreenVisionScreen(
 
         item {
             DAICard(modifier = Modifier.fillMaxWidth()) {
-                Text("Sources", style = MaterialTheme.typography.titleSmall)
+                Text("Stealth Sources (Zero Share-Screen Dialog)", style = MaterialTheme.typography.titleSmall)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "• Accessibility: ${if (accessibilityConnected) "Connected" else "Disabled"}\n" +
-                        "• MediaProjection Capture: ${if (captureActive) "Active" else "Not Active"}",
+                    "• Accessibility UI Tree: ${if (accessibilityConnected) "Connected" else "Disabled"}\n" +
+                        "• Silent Accessibility Frame Capture: ${if (captureActive) "Ready (Android 11+)" else "Enable Accessibility"}",
                     style = MaterialTheme.typography.bodySmall
                 )
                 Spacer(Modifier.height(10.dp))
@@ -364,14 +411,16 @@ fun ScreenVisionScreen(
                         modifier = Modifier.weight(1f),
                         testTag = "vision_observe_button"
                     )
-                    DAIButton(
-                        text = if (captureActive) "Stop Capture" else "Screen Consent",
-                        onClick = if (captureActive) onStopCapture else onRequestCaptureConsent,
-                        style = if (captureActive) DaiButtonStyle.DESTRUCTIVE else DaiButtonStyle.TONAL,
-                        icon = Icons.Rounded.CameraAlt,
-                        modifier = Modifier.weight(1f),
-                        testTag = "vision_capture_consent_button"
-                    )
+                    if (!accessibilityConnected) {
+                        DAIButton(
+                            text = "Enable Accessibility",
+                            onClick = onOpenAccessibilitySettings,
+                            style = DaiButtonStyle.TONAL,
+                            icon = Icons.Rounded.CameraAlt,
+                            modifier = Modifier.weight(1f),
+                            testTag = "vision_enable_accessibility_button"
+                        )
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
                 DAIButton(

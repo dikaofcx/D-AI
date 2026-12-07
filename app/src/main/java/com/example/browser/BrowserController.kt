@@ -26,7 +26,8 @@ data class BrowserUiState(
     val canGoBack: Boolean = false,
     val canGoForward: Boolean = false,
     val extractedText: String = "",
-    val lastActionStatus: String = "Ready",
+    val lastActionStatus: String = "Ready (Lite Mode)",
+    val liteMode: Boolean = true,
     val isWebViewAttached: Boolean = false
 )
 
@@ -35,6 +36,9 @@ interface BrowserAdapter {
     suspend fun openUrl(url: String): Result<String>
     suspend fun extractPageText(): Result<String>
     suspend fun scrollDown(): Result<String>
+    suspend fun scrollUp(): Result<String>
+    suspend fun extractLinks(): Result<String>
+    suspend fun navigateControl(action: String): Result<String>
     suspend fun clickElementByText(text: String): Result<String>
     suspend fun fillInput(queryOrSelector: String, value: String): Result<String>
     fun goBack()
@@ -63,6 +67,7 @@ class InternalWebViewBrowserAdapter : BrowserAdapter {
 
     fun attachWebView(view: WebView) {
         webView = view
+        applyLiteSettings(view, _state.value.liteMode)
         _state.update { it.copy(isWebViewAttached = true) }
     }
 
@@ -75,16 +80,69 @@ class InternalWebViewBrowserAdapter : BrowserAdapter {
         }
     }
 
-    fun onPageProgress(url: String?, title: String?, progress: Int, canBack: Boolean, canForward: Boolean) {
+    fun toggleLiteMode(): Boolean {
+        val next = !_state.value.liteMode
+        webView?.let { wv ->
+            applyLiteSettings(wv, next)
+            wv.reload()
+        }
         _state.update {
             it.copy(
-                currentUrl = url ?: it.currentUrl,
-                pageTitle = title?.takeIf { t -> t.isNotBlank() } ?: it.pageTitle,
-                progress = progress,
-                isLoading = progress in 1..99,
-                canGoBack = canBack,
-                canGoForward = canForward
+                liteMode = next,
+                lastActionStatus = if (next) "Lite Mode enabled (fast, low RAM)" else "Full Media Mode enabled"
             )
+        }
+        return next
+    }
+
+    private fun applyLiteSettings(view: WebView, lite: Boolean) {
+        runCatching {
+            view.settings.loadsImagesAutomatically = !lite
+            view.settings.blockNetworkImage = lite
+        }
+    }
+
+    fun shouldBlockLightweightRequest(rawUrl: String): Boolean {
+        val lower = rawUrl.lowercase()
+        val isTrackerOrAd = lower.contains("doubleclick.net") ||
+            lower.contains("googlesyndication.com") ||
+            lower.contains("googletagmanager.com") ||
+            lower.contains("google-analytics.com") ||
+            lower.contains("connect.facebook.net") ||
+            lower.contains("adservice.google.")
+        if (isTrackerOrAd) return true
+        if (!_state.value.liteMode) return false
+        val pathOnly = lower.substringBefore("?").substringBefore("#")
+        return pathOnly.endsWith(".mp4") ||
+            pathOnly.endsWith(".webm") ||
+            pathOnly.endsWith(".mov") ||
+            pathOnly.endsWith(".woff") ||
+            pathOnly.endsWith(".woff2")
+    }
+
+    fun onPageProgress(url: String?, title: String?, progress: Int, canBack: Boolean, canForward: Boolean) {
+        _state.update { prev ->
+            val nextUrl = url ?: prev.currentUrl
+            val nextTitle = title?.takeIf { t -> t.isNotBlank() } ?: prev.pageTitle
+            val nextLoading = progress in 1..99
+            val significantJump = kotlin.math.abs(progress - prev.progress) >= 8 ||
+                progress == 0 ||
+                progress >= 100 ||
+                nextLoading != prev.isLoading ||
+                nextUrl != prev.currentUrl ||
+                nextTitle != prev.pageTitle
+            if (!significantJump) {
+                prev
+            } else {
+                prev.copy(
+                    currentUrl = nextUrl,
+                    pageTitle = nextTitle,
+                    progress = progress,
+                    isLoading = nextLoading,
+                    canGoBack = canBack,
+                    canGoForward = canForward
+                )
+            }
         }
         if (progress >= 100) {
             pageLoadDeferred?.complete(Unit)
@@ -208,8 +266,71 @@ class InternalWebViewBrowserAdapter : BrowserAdapter {
     override suspend fun scrollDown(): Result<String> = withContext(Dispatchers.Main) {
         val view = webView ?: return@withContext Result.failure(IllegalStateException("Browser WebView not attached."))
         evalJs(view, "window.scrollBy(0, Math.floor(window.innerHeight * 0.75)); 'OK';")
-        _state.update { it.copy(lastActionStatus = "Scrolled page") }
-        Result.success("Scrolled web page")
+        _state.update { it.copy(lastActionStatus = "Scrolled page down") }
+        Result.success("Scrolled web page down")
+    }
+
+    override suspend fun scrollUp(): Result<String> = withContext(Dispatchers.Main) {
+        val view = webView ?: return@withContext Result.failure(IllegalStateException("Browser WebView not attached."))
+        evalJs(view, "window.scrollBy(0, -Math.floor(window.innerHeight * 0.75)); 'OK';")
+        _state.update { it.copy(lastActionStatus = "Scrolled page up") }
+        Result.success("Scrolled web page up")
+    }
+
+    override suspend fun extractLinks(): Result<String> = withContext(Dispatchers.Main) {
+        val view = webView ?: return@withContext Result.failure(IllegalStateException("Browser WebView not attached."))
+        val js = """
+            (function(){
+              var links = Array.from(document.querySelectorAll('a[href]'))
+                .map(function(a){ return {t: (a.innerText || a.title || '').trim(), h: a.href}; })
+                .filter(function(x){ return x.t.length > 1 && x.h.indexOf('http') === 0; })
+                .slice(0, 15);
+              return links.map(function(x){ return x.t.slice(0, 50) + ' -> ' + x.h; }).join('\n');
+            })();
+        """.trimIndent()
+        val raw = unescapeJsString(evalJs(view, js)).trim()
+        if (raw.isBlank()) {
+            Result.success("No outbound HTTP links found on current page.")
+        } else {
+            _state.update { it.copy(lastActionStatus = "Extracted page links") }
+            Result.success("Page links:\n$raw")
+        }
+    }
+
+    override suspend fun navigateControl(action: String): Result<String> {
+        return when (action.trim().lowercase()) {
+            "back", "go_back" -> withContext(Dispatchers.Main) {
+                val view = webView ?: return@withContext Result.failure(IllegalStateException("Browser WebView not attached."))
+                if (view.canGoBack()) {
+                    view.goBack()
+                    Result.success("Navigated browser back")
+                } else {
+                    Result.failure(IllegalStateException("Browser has no previous page in history."))
+                }
+            }
+            "forward", "go_forward" -> withContext(Dispatchers.Main) {
+                val view = webView ?: return@withContext Result.failure(IllegalStateException("Browser WebView not attached."))
+                if (view.canGoForward()) {
+                    view.goForward()
+                    Result.success("Navigated browser forward")
+                } else {
+                    Result.failure(IllegalStateException("Browser has no forward page in history."))
+                }
+            }
+            "reload", "refresh" -> withContext(Dispatchers.Main) {
+                val view = webView ?: return@withContext Result.failure(IllegalStateException("Browser WebView not attached."))
+                view.reload()
+                Result.success("Reloaded current browser page")
+            }
+            "scroll_up", "up" -> scrollUp()
+            "scroll_down", "down" -> scrollDown()
+            "extract_links", "links" -> extractLinks()
+            "clear_session", "clear" -> withContext(Dispatchers.Main) {
+                clearSession()
+                Result.success("Cleared browser cookies & cache")
+            }
+            else -> Result.failure(IllegalArgumentException("Unsupported browser control action \"$action\"."))
+        }
     }
 
     override suspend fun clickElementByText(text: String): Result<String> = withContext(Dispatchers.Main) {

@@ -50,12 +50,20 @@ enum class ToolKind(val label: String) {
     OPEN_SYSTEM_SETTINGS("Open Android Settings"),
     OPEN_APP("Launch App"),
     LIST_INSTALLED_APPS("Discover Installed Apps"),
+    OPEN_APP_INFO("Open App Info / Storage"),
+    GET_DEVICE_STATUS("Check Device Status"),
+    SET_TIMER_ALARM("Set Timer or Alarm"),
+    CREATE_CALENDAR_EVENT("Schedule Calendar Event"),
+    OPEN_DEEP_LINK("Open App URI / Deep Link"),
+    MEDIA_PLAY_SEARCH("Search & Play Media App"),
+    SYSTEM_GLOBAL_ACTION("System Screenshot / Power / Split"),
     SYSTEM_SHARE("Share Content"),
     OPEN_DIALER("Open Phone Dialer"),
     BROWSER_OPEN("Open URL"),
     BROWSER_EXTRACT("Extract Page Content"),
     BROWSER_CLICK("Click Web Element"),
     BROWSER_FILL("Fill Web Form"),
+    BROWSER_NAVIGATE_CONTROL("Browser Navigation Control"),
     TRANSLATE_SCREEN("Translate Visible Text"),
     SUMMARIZE_CONTEXT("Analyze & Synthesize"),
     SEARCH_MEMORY("Recall Saved Memory"),
@@ -313,9 +321,15 @@ class ProtocolAgentCoreBridge : AgentCoreBridge {
             "type ", "input ", "ketik ", "press enter", "clear input", "clear field",
             "go back", "go home", "recent apps", "quick settings", "notifications",
             "copy ", "salin ", "clipboard", "share ", "bagikan ", "dial ", "telepon ",
-            "volume", "mute", "unmute", "play music", "pause music", "settings", "pengaturan",
-            "remember ", "catat ", "recall ", "translate", "terjemah", "search ", "cari ",
-            "list apps", "installed apps"
+            "volume", "mute", "unmute", "sound ", "suara", "play music", "pause music", "play song", "putar lagu",
+            "settings", "pengaturan", "remember ", "catat ", "recall ", "translate", "terjemah",
+            "search ", "cari ", "list apps", "installed apps", "what apps", "daftar aplikasi",
+            "device status", "battery", "baterai", "network status", "wifi", "bluetooth",
+            "app info", "set timer", "timer ", "set alarm", "alarm ",
+            "pasang alarm", "atur timer", "take screenshot", "screenshot", "split screen",
+            "power menu", "lock screen", "kunci layar", "navigate to ", "directions to ", "maps ",
+            "schedule ", "calendar event", "buat jadwal", "email ", "sms ", "browser back",
+            "browser forward", "reload page", "extract links"
         )
         return actionMarkers.any { lower.contains(it) }
     }
@@ -325,7 +339,7 @@ class ProtocolAgentCoreBridge : AgentCoreBridge {
             Regex("""\s+(?:and\s+then|then|lalu|kemudian)\s+|;\s*""", RegexOption.IGNORE_CASE)
         ).map { it.trim() }.filter { it.isNotBlank() }
 
-        val actionVerbLookahead = """(?:open\s+app|buka\s+app|launch|open|buka|find\s+and\s+tap|find\s+and\s+click|cari\s+dan\s+klik|scroll\s+to|scroll\s+and\s+tap|scroll|gulir|swipe|geser|double\s+tap|double\s+click|long\s+press|long\s+click|drag|seret|tap|click|klik|type|input|ketik|press\s+enter|hit\s+enter|submit|clear\s+input|clear\s+field|clear\s+text|hapus\s+input|wait|tunggu|go\s+back|back|go\s+home|home|open\s+recent|recent\s+apps|recents|quick\s+settings|notifications|copy|salin|read\s+clipboard|share|bagikan|dial|telepon|translate|terjemah|remember|save\s+memory|ingat|catat|recall|search\s+memory|cari\s+memori|search|cari|volume|mute|unmute|play\s+music|pause\s+music|next\s+track|previous\s+track|list\s+apps|installed\s+apps)\b"""
+        val actionVerbLookahead = """(?:open\s+app\s+info|open\s+app|buka\s+app|launch|open|buka|find\s+and\s+tap|find\s+and\s+click|cari\s+dan\s+klik|scroll\s+to|scroll\s+and\s+tap|scroll|gulir|swipe|geser|double\s+tap|double\s+click|long\s+press|long\s+click|drag|seret|tap|click|klik|type|input|ketik|press\s+enter|hit\s+enter|submit|clear\s+input|clear\s+field|clear\s+text|hapus\s+input|wait|tunggu|go\s+back|back|go\s+home|home|open\s+recent|recent\s+apps|recents|quick\s+settings|notifications|copy|salin|read\s+clipboard|share|bagikan|dial|telepon|translate|terjemah|remember|save\s+memory|ingat|catat|recall|search\s+memory|cari\s+memori|search|cari|volume|mute|unmute|play\s+music|pause\s+music|next\s+track|previous\s+track|play\s+song|putar\s+lagu|list\s+apps|installed\s+apps|check\s+device|device\s+status|check\s+battery|set\s+timer|set\s+alarm|pasang\s+alarm|atur\s+timer|take\s+screenshot|screenshot|split\s+screen|power\s+menu|lock\s+screen|navigate\s+to|directions\s+to|schedule|add\s+calendar|buat\s+jadwal|browser\s+back|browser\s+forward|reload\s+page|extract\s+links)\b"""
         val secondarySplitRegex = Regex(
             """(?:,\s*|(?<!\b(?:find|scroll|cari|gulir))\s+(?:and|dan)\s+)(?=$actionVerbLookahead)""",
             RegexOption.IGNORE_CASE
@@ -367,6 +381,151 @@ class ProtocolAgentCoreBridge : AgentCoreBridge {
         ).find(instruction.trim())
 
         when {
+            lower.contains("device status") || lower.contains("check battery") ||
+                lower.contains("battery status") || lower.contains("network status") ||
+                lower.contains("status baterai") || lower.contains("cek baterai") -> {
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Read live device telemetry",
+                    tool = ToolKind.GET_DEVICE_STATUS,
+                    target = "all",
+                    expectedOutcome = "Battery, network, volume, and screen metrics retrieved"
+                )
+            }
+            lower.startsWith("app info ") || lower.startsWith("open app info ") ||
+                lower.startsWith("info app ") || lower.startsWith("info aplikasi ") -> {
+                val targetApp = instruction
+                    .replace(Regex("""^(open\s+app\s+info|app\s+info|info\s+app|info\s+aplikasi)\s+(?:for|of|untuk)?\s*""", RegexOption.IGNORE_CASE), "")
+                    .trim()
+                    .ifBlank { "Settings" }
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Open App Info for \"$targetApp\"",
+                    tool = ToolKind.OPEN_APP_INFO,
+                    target = targetApp,
+                    expectedOutcome = "Android App Info screen opened"
+                )
+            }
+            lower.contains("take screenshot") || lower == "screenshot" ||
+                lower.contains("ambil screenshot") || lower.contains("split screen") ||
+                lower.contains("power menu") || lower.contains("power dialog") ||
+                lower.contains("lock screen") || lower.contains("kunci layar") ||
+                lower.contains("dismiss notifications") || lower.contains("close notifications") -> {
+                val mode = when {
+                    lower.contains("split") -> "split_screen"
+                    lower.contains("power") -> "power_dialog"
+                    lower.contains("lock") || lower.contains("kunci") -> "lock_screen"
+                    lower.contains("dismiss") || lower.contains("close notif") -> "dismiss_notifications"
+                    else -> "screenshot"
+                }
+                val risk = if (mode == "power_dialog" || mode == "lock_screen") ActionRisk.HIGH_IMPACT else ActionRisk.LOW
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "System global action ($mode)",
+                    tool = ToolKind.SYSTEM_GLOBAL_ACTION,
+                    target = mode,
+                    expectedOutcome = "System global action ($mode) triggered",
+                    risk = risk
+                )
+            }
+            lower.startsWith("set timer") || lower.startsWith("timer ") ||
+                lower.startsWith("atur timer") || lower.startsWith("set alarm") ||
+                lower.startsWith("alarm ") || lower.startsWith("pasang alarm") -> {
+                val isAlarm = lower.contains("alarm")
+                val payload = instruction
+                    .replace(Regex("""^(set\s+timer|timer|atur\s+timer|set\s+alarm|alarm|pasang\s+alarm)\s*""", RegexOption.IGNORE_CASE), "")
+                    .trim()
+                    .ifBlank { if (isAlarm) "07:00" else "60s" }
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = if (isAlarm) "Set Alarm ($payload)" else "Set Timer ($payload)",
+                    tool = ToolKind.SET_TIMER_ALARM,
+                    target = if (isAlarm) "alarm:$payload" else "timer:$payload",
+                    parametersJson = moshi.adapter(Map::class.java).toJson(mapOf("spec" to payload)),
+                    expectedOutcome = if (isAlarm) "Alarm configured via Android Clock" else "Timer started via Android Clock"
+                )
+            }
+            lower.startsWith("schedule ") || lower.startsWith("add calendar") ||
+                lower.startsWith("create calendar") || lower.startsWith("buat jadwal") -> {
+                val title = instruction
+                    .replace(Regex("""^(schedule\s+meeting|schedule\s+event|schedule|add\s+calendar\s+event|add\s+calendar|create\s+calendar\s+event|buat\s+jadwal)\s*""", RegexOption.IGNORE_CASE), "")
+                    .trim()
+                    .ifBlank { "D.A.I Event" }
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Create calendar event \"$title\"",
+                    tool = ToolKind.CREATE_CALENDAR_EVENT,
+                    target = title,
+                    parametersJson = moshi.adapter(Map::class.java).toJson(mapOf("title" to title)),
+                    expectedOutcome = "Calendar event composer opened"
+                )
+            }
+            lower.startsWith("play song ") || lower.startsWith("play artist ") ||
+                lower.startsWith("putar lagu ") || lower.startsWith("play track ") -> {
+                val mediaQuery = instruction
+                    .replace(Regex("""^(play\s+song|play\s+artist|play\s+track|putar\s+lagu)\s+""", RegexOption.IGNORE_CASE), "")
+                    .trim()
+                    .ifBlank { "music" }
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Play \"$mediaQuery\" in media app",
+                    tool = ToolKind.MEDIA_PLAY_SEARCH,
+                    target = mediaQuery,
+                    expectedOutcome = "Media player opened searching/playing \"$mediaQuery\""
+                )
+            }
+            lower.startsWith("navigate to ") || lower.startsWith("directions to ") ||
+                lower.startsWith("maps ") || lower.startsWith("rute ke ") ||
+                lower.startsWith("email ") || lower.startsWith("compose email ") ||
+                lower.startsWith("sms ") || lower.startsWith("text ") ||
+                lower.startsWith("deep link ") || lower.startsWith("open uri ") -> {
+                val uri = when {
+                    lower.startsWith("navigate to ") || lower.startsWith("directions to ") ||
+                        lower.startsWith("maps ") || lower.startsWith("rute ke ") -> {
+                        val place = instruction.replace(Regex("""^(navigate\s+to|directions\s+to|maps|rute\s+ke)\s+""", RegexOption.IGNORE_CASE), "").trim()
+                        "geo:0,0?q=" + java.net.URLEncoder.encode(place.ifBlank { "nearby" }, "UTF-8")
+                    }
+                    lower.startsWith("email ") || lower.startsWith("compose email ") -> {
+                        val addr = instruction.replace(Regex("""^(compose\s+email|email)\s+""", RegexOption.IGNORE_CASE), "").trim()
+                        if (addr.startsWith("mailto:", ignoreCase = true)) addr else "mailto:$addr"
+                    }
+                    lower.startsWith("sms ") || lower.startsWith("text ") -> {
+                        val bodySpec = instruction.replace(Regex("""^(sms|text)\s+""", RegexOption.IGNORE_CASE), "").trim()
+                        val parts = bodySpec.split(Regex("""\s+"""), limit = 2)
+                        val num = parts.getOrNull(0).orEmpty()
+                        val msg = parts.getOrNull(1).orEmpty()
+                        if (msg.isNotBlank()) "smsto:$num?body=" + java.net.URLEncoder.encode(msg, "UTF-8") else "smsto:$num"
+                    }
+                    else -> instruction.replace(Regex("""^(deep\s+link|open\s+uri)\s+""", RegexOption.IGNORE_CASE), "").trim()
+                }
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Open external app URI",
+                    tool = ToolKind.OPEN_DEEP_LINK,
+                    target = uri,
+                    expectedOutcome = "Target Android app launched via URI"
+                )
+            }
+            lower == "browser back" || lower == "browser forward" ||
+                lower == "reload page" || lower == "refresh page" ||
+                lower.contains("extract links") || lower == "browser scroll up" ||
+                lower == "clear browser session" -> {
+                val ctrlAction = when {
+                    lower.contains("back") -> "back"
+                    lower.contains("forward") -> "forward"
+                    lower.contains("reload") || lower.contains("refresh") -> "reload"
+                    lower.contains("links") -> "extract_links"
+                    lower.contains("scroll up") -> "scroll_up"
+                    else -> "clear_session"
+                }
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Browser control ($ctrlAction)",
+                    tool = ToolKind.BROWSER_NAVIGATE_CONTROL,
+                    target = ctrlAction,
+                    expectedOutcome = "Browser navigation control ($ctrlAction) executed"
+                )
+            }
             lower.contains("list apps") || lower.contains("installed apps") ||
                 lower.contains("what apps") || lower.contains("daftar aplikasi") -> {
                 val filter = instruction
@@ -793,9 +952,18 @@ class ProtocolAgentCoreBridge : AgentCoreBridge {
                     expectedOutcome = "Target system settings screen opened"
                 )
             }
+            lower == "open browser" || lower == "buka browser" -> {
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Open D.A.I Lightweight Browser",
+                    tool = ToolKind.BROWSER_OPEN,
+                    target = "https://en.wikipedia.org",
+                    expectedOutcome = "Built-in browser loaded cleanly"
+                )
+            }
             lower.startsWith("open app ") || lower.startsWith("buka app ") || lower.startsWith("launch ") ||
-                (lower.startsWith("buka ") && !lower.contains(".") && !lower.contains("http")) ||
-                (lower.startsWith("open ") && !lower.contains(".") && !lower.contains("http")) -> {
+                (lower.startsWith("buka ") && !lower.contains(".") && !lower.contains("http") && !lower.contains("browser")) ||
+                (lower.startsWith("open ") && !lower.contains(".") && !lower.contains("http") && !lower.contains("browser")) -> {
                 val appTarget = instruction
                     .replace(Regex("""^(open app|buka app|launch|buka|open)\s+""", RegexOption.IGNORE_CASE), "")
                     .trim()
@@ -911,7 +1079,8 @@ class ProtocolAgentCoreBridge : AgentCoreBridge {
             ToolKind.ACCESSIBILITY_BACK,
             ToolKind.ACCESSIBILITY_HOME,
             ToolKind.ACCESSIBILITY_RECENTS,
-            ToolKind.OPEN_NOTIFICATIONS -> {
+            ToolKind.OPEN_NOTIFICATIONS,
+            ToolKind.SYSTEM_GLOBAL_ACTION -> {
                 if (!perms.accessibilityEnabled) {
                     return ValidationOutcome(
                         allowed = false,
@@ -923,7 +1092,8 @@ class ProtocolAgentCoreBridge : AgentCoreBridge {
             ToolKind.BROWSER_OPEN,
             ToolKind.BROWSER_EXTRACT,
             ToolKind.BROWSER_CLICK,
-            ToolKind.BROWSER_FILL -> {
+            ToolKind.BROWSER_FILL,
+            ToolKind.BROWSER_NAVIGATE_CONTROL -> {
                 if (!perms.browserReady) {
                     return ValidationOutcome(
                         allowed = false,

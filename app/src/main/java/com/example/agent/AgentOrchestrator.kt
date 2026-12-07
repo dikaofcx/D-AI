@@ -61,6 +61,13 @@ interface AgentEnvironmentDriver {
     suspend fun openSystemSettings(section: String): Result<String> = Result.failure(IllegalStateException("System settings unavailable"))
     suspend fun launchInstalledApp(appQuery: String): Result<String> = Result.failure(IllegalStateException("App launcher unavailable"))
     suspend fun listInstalledApps(filter: String): Result<String> = Result.failure(IllegalStateException("App inventory unavailable"))
+    suspend fun openAppInfo(appQuery: String): Result<String> = Result.failure(IllegalStateException("App info unavailable"))
+    suspend fun getDeviceStatus(): Result<String> = Result.failure(IllegalStateException("Device telemetry unavailable"))
+    suspend fun setTimerOrAlarm(target: String, spec: String): Result<String> = Result.failure(IllegalStateException("Clock timer/alarm unavailable"))
+    suspend fun createCalendarEvent(title: String, description: String): Result<String> = Result.failure(IllegalStateException("Calendar composer unavailable"))
+    suspend fun openDeepLink(uriString: String): Result<String> = Result.failure(IllegalStateException("Deep link handler unavailable"))
+    suspend fun playMediaSearch(query: String): Result<String> = Result.failure(IllegalStateException("Media search unavailable"))
+    suspend fun performSystemGlobalAction(mode: String): Result<String> = Result.failure(IllegalStateException("System global action unavailable"))
     suspend fun shareContent(text: String): Result<String> = Result.failure(IllegalStateException("System share unavailable"))
     suspend fun openDialer(number: String): Result<String> = Result.failure(IllegalStateException("Dialer unavailable"))
     suspend fun browserOpen(url: String): Result<String>
@@ -68,6 +75,7 @@ interface AgentEnvironmentDriver {
     suspend fun browserClick(selectorOrText: String): Result<String>
     suspend fun browserFill(selector: String, value: String): Result<String>
     suspend fun browserScroll(): Result<String> = Result.success("Scrolled web page")
+    suspend fun browserNavigateControl(action: String): Result<String> = Result.failure(IllegalStateException("Browser control unavailable"))
 }
 
 data class AgentUiState(
@@ -142,9 +150,47 @@ object AgentDecisionParser {
         }.getOrDefault("")
     }
 
+    private fun resolveToolKind(rawTool: String?): ToolKind {
+        val normalized = rawTool?.trim()?.uppercase()?.replace('-', '_')?.replace(' ', '_') ?: return ToolKind.SUMMARIZE_CONTEXT
+        return when (normalized) {
+            "TAP", "CLICK", "TAP_ELEMENT" -> ToolKind.ACCESSIBILITY_TAP
+            "FIND_TAP", "SCROLL_AND_TAP", "SEARCH_AND_TAP" -> ToolKind.FIND_AND_TAP
+            "DOUBLE_TAP", "DOUBLE_CLICK" -> ToolKind.ACCESSIBILITY_DOUBLE_TAP
+            "LONG_PRESS", "HOLD" -> ToolKind.ACCESSIBILITY_LONG_PRESS
+            "DRAG", "DRAG_AND_DROP" -> ToolKind.ACCESSIBILITY_DRAG
+            "SCROLL" -> ToolKind.ACCESSIBILITY_SCROLL
+            "SWIPE" -> ToolKind.ACCESSIBILITY_SWIPE
+            "INPUT", "TYPE", "TYPE_TEXT", "FILL_FIELD" -> ToolKind.ACCESSIBILITY_INPUT
+            "ENTER", "PRESS_ENTER", "SUBMIT" -> ToolKind.ACCESSIBILITY_PRESS_ENTER
+            "CLEAR", "CLEAR_TEXT", "CLEAR_INPUT" -> ToolKind.ACCESSIBILITY_CLEAR_TEXT
+            "BACK", "GO_BACK" -> ToolKind.ACCESSIBILITY_BACK
+            "HOME", "GO_HOME" -> ToolKind.ACCESSIBILITY_HOME
+            "RECENTS", "RECENT_APPS" -> ToolKind.ACCESSIBILITY_RECENTS
+            "NOTIFICATIONS", "QUICK_SETTINGS" -> ToolKind.OPEN_NOTIFICATIONS
+            "CLIPBOARD", "COPY", "READ_CLIPBOARD" -> ToolKind.CLIPBOARD_ACTION
+            "VOLUME", "MEDIA_VOLUME", "VOLUME_MEDIA" -> ToolKind.DEVICE_VOLUME_MEDIA
+            "SETTINGS", "SYSTEM_SETTINGS", "OPEN_SETTINGS" -> ToolKind.OPEN_SYSTEM_SETTINGS
+            "LAUNCH_APP", "LAUNCH" -> ToolKind.OPEN_APP
+            "LIST_APPS", "INSTALLED_APPS" -> ToolKind.LIST_INSTALLED_APPS
+            "APP_INFO" -> ToolKind.OPEN_APP_INFO
+            "DEVICE_STATUS", "BATTERY_STATUS" -> ToolKind.GET_DEVICE_STATUS
+            "TIMER", "ALARM", "SET_TIMER", "SET_ALARM" -> ToolKind.SET_TIMER_ALARM
+            "CALENDAR", "CALENDAR_EVENT", "SCHEDULE_EVENT" -> ToolKind.CREATE_CALENDAR_EVENT
+            "DEEP_LINK", "OPEN_URI" -> ToolKind.OPEN_DEEP_LINK
+            "PLAY_MEDIA", "PLAY_SONG" -> ToolKind.MEDIA_PLAY_SEARCH
+            "GLOBAL_ACTION" -> ToolKind.SYSTEM_GLOBAL_ACTION
+            "SHARE" -> ToolKind.SYSTEM_SHARE
+            "DIALER", "CALL" -> ToolKind.OPEN_DIALER
+            "TRANSLATE" -> ToolKind.TRANSLATE_SCREEN
+            "SUMMARIZE", "ANSWER" -> ToolKind.SUMMARIZE_CONTEXT
+            "WAIT", "DELAY" -> ToolKind.WAIT_DELAY
+            "OBSERVE", "SCAN_SCREEN" -> ToolKind.OBSERVE_SCREEN
+            else -> runCatching { ToolKind.valueOf(normalized) }.getOrDefault(ToolKind.SUMMARIZE_CONTEXT)
+        }
+    }
+
     private fun mapToPlanStep(obj: Map<String, Any?>, stepId: String): PlanStep? {
-        val toolStr = (obj["tool"] as? String)?.trim()?.uppercase() ?: "SUMMARIZE_CONTEXT"
-        val tool = runCatching { ToolKind.valueOf(toolStr) }.getOrDefault(ToolKind.SUMMARIZE_CONTEXT)
+        val tool = resolveToolKind(obj["tool"] as? String)
         val riskStr = (obj["risk"] as? String)?.trim()?.uppercase() ?: "LOW"
         val risk = runCatching { ActionRisk.valueOf(riskStr) }.getOrDefault(ActionRisk.LOW)
 
@@ -154,13 +200,35 @@ object AgentDecisionParser {
         (obj["parametersJson"] as? String)?.takeIf { it.isNotBlank() }?.let { rawParamStr ->
             runCatching { mapAdapter.fromJson(rawParamStr) }.getOrNull()?.let { paramMap.putAll(it) }
         }
-        (obj["text"] as? String)?.takeIf { it.isNotBlank() }?.let { paramMap.putIfAbsent("text", it) }
-        (obj["value"] as? String)?.takeIf { it.isNotBlank() }?.let { paramMap.putIfAbsent("value", it) }
+        listOf("text", "value", "spec", "title", "description", "query").forEach { key ->
+            (obj[key] as? String)?.takeIf { it.isNotBlank() }?.let { paramMap.putIfAbsent(key, it) }
+        }
 
-        val target = ((obj["target"] as? String).orEmpty()).ifBlank {
+        val candidateTarget = listOf(
+            obj["target"] as? String,
+            obj["label"] as? String,
+            obj["query"] as? String,
+            obj["url"] as? String,
+            obj["app"] as? String,
+            obj["selector"] as? String,
+            obj["command"] as? String,
+            obj["uri"] as? String,
+            obj["action"] as? String,
+            paramMap["target"] as? String
+        ).firstOrNull { !it.isNullOrBlank() }?.trim().orEmpty()
+
+        val target = candidateTarget.ifBlank {
             when (tool) {
                 ToolKind.COMPLETE_TASK -> "task"
                 ToolKind.OBSERVE_SCREEN -> "active_window"
+                ToolKind.GET_DEVICE_STATUS -> "all"
+                ToolKind.LIST_INSTALLED_APPS -> "all"
+                ToolKind.ACCESSIBILITY_BACK -> "system_back"
+                ToolKind.ACCESSIBILITY_HOME -> "system_home"
+                ToolKind.ACCESSIBILITY_RECENTS -> "system_recents"
+                ToolKind.ACCESSIBILITY_PRESS_ENTER -> "active_field"
+                ToolKind.BROWSER_EXTRACT -> "document_body"
+                ToolKind.TRANSLATE_SCREEN -> "visible_text"
                 else -> "observation"
             }
         }
@@ -532,7 +600,9 @@ class AgentOrchestrator(
                     step.tool == ToolKind.BROWSER_EXTRACT ||
                     step.tool == ToolKind.SAVE_MEMORY ||
                     step.tool == ToolKind.LIST_INSTALLED_APPS ||
+                    step.tool == ToolKind.GET_DEVICE_STATUS ||
                     step.tool == ToolKind.SEARCH_MEMORY ||
+                    (step.tool == ToolKind.BROWSER_NAVIGATE_CONTROL && step.target.equals("extract_links", ignoreCase = true)) ||
                     (step.tool == ToolKind.CLIPBOARD_ACTION && step.target.equals("read", ignoreCase = true))
                 ) {
                     latestSynthesis = evidence
@@ -799,13 +869,13 @@ class AgentOrchestrator(
         val (provider, model) = route
         val apiKey = repository.getDecryptedApiKey(provider.secretRef)
         val systemPrompt = """
-            You are D.A.I (Dika Artificial Intelligence), an autonomous Android device and browser agent — NOT a passive chatbot.
-            Always choose concrete tool steps to inspect, open apps, scroll-to-find targets, tap, fill, extract, translate, control Android settings/media/clipboard/share/dialer, or chain results via "@last_output" / "@screen_text" / "@clipboard" before synthesizing.
-            Use FIND_AND_TAP when a target may require scrolling down to locate. Use LIST_INSTALLED_APPS before OPEN_APP if unsure of exact app names.
-            Produce a concise JSON array of 2 to 7 steps. Each item MUST have:
-            "title", "tool" (one of OBSERVE_SCREEN, ACCESSIBILITY_TAP, FIND_AND_TAP, ACCESSIBILITY_DOUBLE_TAP, ACCESSIBILITY_LONG_PRESS, ACCESSIBILITY_DRAG, ACCESSIBILITY_SCROLL, ACCESSIBILITY_SWIPE, ACCESSIBILITY_INPUT, ACCESSIBILITY_PRESS_ENTER, ACCESSIBILITY_CLEAR_TEXT, ACCESSIBILITY_BACK, ACCESSIBILITY_HOME, ACCESSIBILITY_RECENTS, OPEN_NOTIFICATIONS, CLIPBOARD_ACTION, DEVICE_VOLUME_MEDIA, OPEN_SYSTEM_SETTINGS, OPEN_APP, LIST_INSTALLED_APPS, SYSTEM_SHARE, OPEN_DIALER, BROWSER_OPEN, BROWSER_EXTRACT, BROWSER_CLICK, BROWSER_FILL, TRANSLATE_SCREEN, SUMMARIZE_CONTEXT, SEARCH_MEMORY, SAVE_MEMORY, WAIT_DELAY, COMPLETE_TASK),
-            "target" (TAP/FIND_AND_TAP/DOUBLE_TAP/LONG_PRESS: label, resource name, or "x,y"; DRAG: "source -> destination" or "x1,y1->x2,y2"; SCROLL: down|up|left|right; SWIPE: up|down|left|right or "x1,y1->x2,y2"; OPEN_NOTIFICATIONS: notifications|quick_settings; CLIPBOARD_ACTION: read|copy; DEVICE_VOLUME_MEDIA: volume_up|volume_down|mute|unmute|media_play_pause|media_next|media_previous; OPEN_SYSTEM_SETTINGS: main|wifi|bluetooth|display|sound|battery|location|apps|security|developer|accessibility; OPEN_APP: app name or package; LIST_INSTALLED_APPS: filter keyword or "all"; OPEN_DIALER: phone number or "open"; SYSTEM_SHARE: text or "@last_output"; WAIT_DELAY: milliseconds),
-            "parameters" (optional object with "text" for ACCESSIBILITY_INPUT/CLIPBOARD_ACTION copy/SYSTEM_SHARE — supports "@last_output", "@screen_text", "@clipboard" — or "value" for BROWSER_FILL), "expectedOutcome", "risk" (LOW, MEDIUM, HIGH_IMPACT).
+            You are D.A.I (Dika Artificial Intelligence), a fully autonomous Android & Browser AI agent — NEVER a passive chatbot.
+            ALL 40 Android, Accessibility, System, Telemetry, Memory, Translation, and Browser tools are EXCLUSIVELY for YOU to execute automatically.
+            NEVER instruct the user to tap, scroll, open apps, check battery/network, copy text, or toggle settings manually — YOU must select and invoke the tools directly.
+            Prefer FIND_AND_TAP when a UI element might need scrolling to reach. Use LIST_INSTALLED_APPS before OPEN_APP if unsure of exact app names. Chain outputs via "@last_output", "@screen_text", or "@clipboard".
+            Produce a concise JSON array of 1 to 7 steps. Each item MUST have:
+            "title", "tool", "target", optional "parameters", "expectedOutcome", "risk" (LOW, MEDIUM, HIGH_IMPACT).
+            $AUTONOMOUS_TOOLS_SPEC
             Never bypass logins, CAPTCHAs, or payments. Return ONLY JSON array.
         """.trimIndent()
         val userPrompt = buildString {
@@ -863,14 +933,14 @@ class AgentOrchestrator(
         val (provider, model) = route
         val apiKey = repository.getDecryptedApiKey(provider.secretRef)
         val systemPrompt = """
-            You are D.A.I's autonomous ReAct loop controller.
+            You are D.A.I's autonomous ReAct loop controller. ALL tools are for YOU to operate autonomously — never ask the user to perform device actions manually.
             Review the goal, executed step outcomes, [Screen changed: ...] signals, [STUCK_ALERT] warnings, and latest screen observation.
-            If a [STUCK_ALERT] occurred or a tap/app-launch failed, pick a DIFFERENT strategy (e.g. FIND_AND_TAP, LIST_INSTALLED_APPS, scroll opposite direction, or ACCESSIBILITY_BACK).
-            Only return "done": true once the goal is genuinely verified on screen or clearly impossible without user intervention.
+            If a [STUCK_ALERT] occurred or a tap/app-launch failed, switch strategy (e.g., FIND_AND_TAP, LIST_INSTALLED_APPS, OPEN_DEEP_LINK, scroll opposite direction, or ACCESSIBILITY_BACK).
+            Only return "done": true once the goal is genuinely verified on screen or impossible without user confirmation/intervention.
             Respond with ONLY JSON:
-            - If the goal is achieved or no further tool action is needed: {"done": true, "finalAnswer": "<concise grounded answer>"}
+            - If achieved or complete: {"done": true, "finalAnswer": "<concise grounded answer>"}
             - If additional actions or recovery steps are needed: {"done": false, "steps": [{"title": "...", "tool": "...", "target": "...", "parameters": {}, "expectedOutcome": "...", "risk": "LOW|MEDIUM|HIGH_IMPACT"}]}
-            Allowed tools: OBSERVE_SCREEN, ACCESSIBILITY_TAP, FIND_AND_TAP, ACCESSIBILITY_DOUBLE_TAP, ACCESSIBILITY_LONG_PRESS, ACCESSIBILITY_DRAG, ACCESSIBILITY_SCROLL, ACCESSIBILITY_SWIPE, ACCESSIBILITY_INPUT, ACCESSIBILITY_PRESS_ENTER, ACCESSIBILITY_CLEAR_TEXT, ACCESSIBILITY_BACK, ACCESSIBILITY_HOME, ACCESSIBILITY_RECENTS, OPEN_NOTIFICATIONS, CLIPBOARD_ACTION, DEVICE_VOLUME_MEDIA, OPEN_SYSTEM_SETTINGS, OPEN_APP, LIST_INSTALLED_APPS, SYSTEM_SHARE, OPEN_DIALER, BROWSER_OPEN, BROWSER_EXTRACT, BROWSER_CLICK, BROWSER_FILL, TRANSLATE_SCREEN, SUMMARIZE_CONTEXT, SEARCH_MEMORY, SAVE_MEMORY, WAIT_DELAY, COMPLETE_TASK.
+            $AUTONOMOUS_TOOLS_SPEC
         """.trimIndent()
         val userPrompt = buildString {
             appendLine("Goal: $instruction")
@@ -953,12 +1023,15 @@ class AgentOrchestrator(
                     onObservationUpdated(refreshed)
                 }
             }
-            ToolKind.FIND_AND_TAP -> driver.findAndTapTarget(step.target).also { res ->
-                if (res.isSuccess) {
-                    delay(250)
-                    val refreshed = driver.observeScreen(sendScreenshot)
-                    _state.update { it.copy(latestObservation = refreshed) }
-                    onObservationUpdated(refreshed)
+            ToolKind.FIND_AND_TAP -> {
+                val resolvedTarget = resolveDynamicToken(step.target, latestSynthesis, initialObs)
+                driver.findAndTapTarget(resolvedTarget).also { res ->
+                    if (res.isSuccess) {
+                        delay(250)
+                        val refreshed = driver.observeScreen(sendScreenshot)
+                        _state.update { it.copy(latestObservation = refreshed) }
+                        onObservationUpdated(refreshed)
+                    }
                 }
             }
             ToolKind.ACCESSIBILITY_DOUBLE_TAP -> driver.performAccessibilityDoubleTap(step.target).also { res ->
@@ -1092,6 +1165,48 @@ class AgentOrchestrator(
                 }
             }
             ToolKind.LIST_INSTALLED_APPS -> driver.listInstalledApps(step.target)
+            ToolKind.OPEN_APP_INFO -> driver.openAppInfo(step.target).also { res ->
+                if (res.isSuccess) {
+                    delay(300)
+                    val refreshed = driver.observeScreen(sendScreenshot)
+                    _state.update { it.copy(latestObservation = refreshed) }
+                    onObservationUpdated(refreshed)
+                }
+            }
+            ToolKind.GET_DEVICE_STATUS -> driver.getDeviceStatus()
+            ToolKind.SET_TIMER_ALARM -> {
+                val spec = AgentDecisionParser.extractParam(step.parametersJson, "spec")
+                driver.setTimerOrAlarm(step.target, spec)
+            }
+            ToolKind.CREATE_CALENDAR_EVENT -> {
+                val rawTitle = AgentDecisionParser.extractParam(step.parametersJson, "title").ifBlank { step.target }
+                val rawDesc = AgentDecisionParser.extractParam(step.parametersJson, "description")
+                val desc = resolveDynamicToken(rawDesc, latestSynthesis, initialObs)
+                driver.createCalendarEvent(rawTitle, desc)
+            }
+            ToolKind.OPEN_DEEP_LINK -> {
+                val resolvedUri = resolveDynamicToken(step.target, latestSynthesis, initialObs)
+                driver.openDeepLink(resolvedUri).also { res ->
+                    if (res.isSuccess) {
+                        delay(300)
+                        val refreshed = driver.observeScreen(sendScreenshot)
+                        _state.update { it.copy(latestObservation = refreshed) }
+                        onObservationUpdated(refreshed)
+                    }
+                }
+            }
+            ToolKind.MEDIA_PLAY_SEARCH -> {
+                val resolvedQuery = resolveDynamicToken(step.target, latestSynthesis, initialObs)
+                driver.playMediaSearch(resolvedQuery)
+            }
+            ToolKind.SYSTEM_GLOBAL_ACTION -> driver.performSystemGlobalAction(step.target).also { res ->
+                if (res.isSuccess) {
+                    delay(250)
+                    val refreshed = driver.observeScreen(sendScreenshot)
+                    _state.update { it.copy(latestObservation = refreshed) }
+                    onObservationUpdated(refreshed)
+                }
+            }
             ToolKind.SYSTEM_SHARE -> {
                 val rawShare = AgentDecisionParser.extractParam(step.parametersJson, "text")
                     .ifBlank { step.target }
@@ -1103,9 +1218,12 @@ class AgentOrchestrator(
             ToolKind.BROWSER_EXTRACT -> driver.browserExtract()
             ToolKind.BROWSER_CLICK -> driver.browserClick(step.target)
             ToolKind.BROWSER_FILL -> {
-                val value = AgentDecisionParser.extractParam(step.parametersJson, "value")
+                val rawValue = AgentDecisionParser.extractParam(step.parametersJson, "value")
+                    .ifBlank { AgentDecisionParser.extractParam(step.parametersJson, "text") }
+                val value = resolveDynamicToken(rawValue, latestSynthesis, initialObs)
                 driver.browserFill(step.target, value)
             }
+            ToolKind.BROWSER_NAVIGATE_CONTROL -> driver.browserNavigateControl(step.target)
             ToolKind.TRANSLATE_SCREEN -> {
                 val prefs = preferencesStore.preferences.first()
                 val segments = initialObs.visibleItems.mapNotNull {
@@ -1219,5 +1337,31 @@ class AgentOrchestrator(
             }
             repository.logEvent(event.taskId, event::class.simpleName ?: "Event", SecretRedactor.redact(detail))
         }
+    }
+
+    companion object {
+        internal const val AUTONOMOUS_TOOLS_SPEC: String = """
+            Allowed tools & targets:
+            - OBSERVE_SCREEN ("active_window")
+            - ACCESSIBILITY_TAP / FIND_AND_TAP / ACCESSIBILITY_DOUBLE_TAP / ACCESSIBILITY_LONG_PRESS (target: label, resource id, or "x,y")
+            - ACCESSIBILITY_DRAG (target: "source -> destination" or "x1,y1->x2,y2")
+            - ACCESSIBILITY_SCROLL (target: down|up|left|right|forward|browser_down)
+            - ACCESSIBILITY_SWIPE (target: up|down|left|right or "x1,y1->x2,y2")
+            - ACCESSIBILITY_INPUT (target: field label/id, parameters: {"text": "..."} — supports "@last_output", "@screen_text", "@clipboard")
+            - ACCESSIBILITY_PRESS_ENTER ("active_field"), ACCESSIBILITY_CLEAR_TEXT (target: field label)
+            - ACCESSIBILITY_BACK ("system_back"), ACCESSIBILITY_HOME ("system_home"), ACCESSIBILITY_RECENTS ("system_recents")
+            - OPEN_NOTIFICATIONS (target: notifications|quick_settings)
+            - CLIPBOARD_ACTION (target: read|copy, parameters: {"text": "..."})
+            - DEVICE_VOLUME_MEDIA (target: volume_up|volume_down|mute|unmute|media_play_pause|media_next|media_previous)
+            - OPEN_SYSTEM_SETTINGS (target: main|wifi|bluetooth|display|sound|battery|location|apps|security|developer|accessibility)
+            - OPEN_APP / OPEN_APP_INFO (target: app name or package), LIST_INSTALLED_APPS (target: keyword or "all")
+            - GET_DEVICE_STATUS ("all"), SET_TIMER_ALARM (target: "timer:5 minutes" or "alarm:07:30", parameters: {"spec": "..."})
+            - CREATE_CALENDAR_EVENT (target: title, parameters: {"title": "...", "description": "..."})
+            - OPEN_DEEP_LINK (target: geo:/mailto:/smsto:/https: URI), MEDIA_PLAY_SEARCH (target: song or artist query)
+            - SYSTEM_GLOBAL_ACTION (target: screenshot|split_screen|power_dialog|lock_screen|dismiss_notifications)
+            - SYSTEM_SHARE (target: text or "@last_output", parameters: {"text": "..."}), OPEN_DIALER (target: phone number or "open")
+            - BROWSER_OPEN (url), BROWSER_EXTRACT ("document_body"), BROWSER_CLICK (selector/text), BROWSER_FILL (selector, parameters: {"value": "..."}), BROWSER_NAVIGATE_CONTROL (back|forward|reload|scroll_up|scroll_down|extract_links|clear_session)
+            - TRANSLATE_SCREEN ("visible_text"), SUMMARIZE_CONTEXT ("observation"), SEARCH_MEMORY (query), SAVE_MEMORY (text or "@last_output"), WAIT_DELAY (ms), COMPLETE_TASK ("task")
+        """
     }
 }

@@ -2,10 +2,8 @@ package com.example
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -136,23 +134,6 @@ fun DaiAppRoot(vm: DaiViewModel) {
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         vm.refreshPermissions()
-    }
-
-    val captureConsentLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        vm.onMediaProjectionResult(result.resultCode, result.data)
-    }
-
-    val requestCaptureConsent = remember(vm) {
-        {
-            val intent = vm.captureManager.createCaptureConsentIntent()
-            if (intent != null) {
-                captureConsentLauncher.launch(intent)
-            } else {
-                vm.showMessage("MediaProjection service unavailable on this device.")
-            }
-        }
     }
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -437,7 +418,8 @@ fun DaiAppRoot(vm: DaiViewModel) {
                                                         vm.orchestrator.pauseTask()
                                                     }
                                                 },
-                                                onEmergencyStop = { vm.orchestrator.cancelTask(emergency = true) }
+                                                onEmergencyStop = { vm.orchestrator.cancelTask(emergency = true) },
+                                                onActivateModel = { vm.activateModel(it) }
                                             )
                                         }
                                         composable(DaiRoutes.AGENT) {
@@ -455,14 +437,19 @@ fun DaiAppRoot(vm: DaiViewModel) {
                                         }
                                         composable(DaiRoutes.PROVIDERS) {
                                             val providers by vm.providers.collectAsStateWithLifecycle()
+                                            val models by vm.models.collectAsStateWithLifecycle()
                                             val testingProviderId by vm.testingProviderId.collectAsStateWithLifecycle()
                                             ProvidersScreen(
                                                 providers = providers,
+                                                models = models,
                                                 testingProviderId = testingProviderId,
                                                 onToggleProvider = { p, en -> vm.toggleProvider(p, en) },
                                                 onTestProvider = { vm.testProviderConnection(it) },
                                                 onSaveProvider = { p, key -> vm.saveProvider(p, key) },
-                                                onDeleteProvider = { vm.deleteProvider(it) }
+                                                onDeleteProvider = { vm.deleteProvider(it) },
+                                                onActivateModel = { vm.activateModel(it) },
+                                                onSaveModel = { vm.saveModel(it) },
+                                                onDeleteModel = { vm.deleteModel(it) }
                                             )
                                         }
                                         composable(DaiRoutes.MODELS) {
@@ -504,8 +491,7 @@ fun DaiAppRoot(vm: DaiViewModel) {
                                                 accessibilityConnected = accessibilityConnected,
                                                 sendScreenshotsEnabled = prefs.sendScreenshotsToVisionModels,
                                                 onObserveScreen = { vm.observeActiveContext() },
-                                                onRequestCaptureConsent = requestCaptureConsent,
-                                                onStopCapture = { vm.stopMediaProjection() },
+                                                onOpenAccessibilitySettings = { vm.permissionMonitor.openAccessibilitySettings() },
                                                 onPickPhotoForOcr = { vm.runOcrFromPickedImage(it) },
                                                 onAnalyzeWithAi = { vm.analyzeCurrentObservationWithAi() },
                                                 reducedMotion = prefs.reducedMotion
@@ -532,12 +518,14 @@ fun DaiAppRoot(vm: DaiViewModel) {
                                             val overlayRunning by vm.overlayRunning.collectAsStateWithLifecycle()
                                             AutomationScreen(
                                                 permissions = permissions,
+                                                preferences = prefs,
                                                 overlayRunning = overlayRunning,
                                                 onToggleOverlay = { vm.toggleFloatingOverlay() },
                                                 onOpenOverlaySettings = { vm.permissionMonitor.openOverlaySettings() },
                                                 onOpenAccessibilitySettings = { vm.permissionMonitor.openAccessibilitySettings() },
-                                                onRequestCaptureConsent = requestCaptureConsent,
-                                                onStopCapture = { vm.stopMediaProjection() },
+                                                onOverlayLogoAlphaChange = { vm.setOverlayLogoAlpha(it) },
+                                                onOverlayLogoVisibleChange = { vm.setOverlayLogoVisible(it) },
+                                                onResetOverlayWindowSize = { vm.resetOverlayWindowSize() },
                                                 onEmergencyStop = { vm.orchestrator.cancelTask(emergency = true) }
                                             )
                                         }

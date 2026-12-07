@@ -431,4 +431,144 @@ class DaiCoreAndSecurityTest {
         assertTrue(obs2.diffSummaryFrom(obs1).contains("Screen changed: true"))
         assertTrue(obs2.diffSummaryFrom(obs1).contains("Battery"))
     }
+
+    @Test
+    fun newAndroidSystemAppAndBrowserControlToolsPlanParseAndValidate() {
+        val telemetry = bridge.buildInitialPlan("check device status")
+        assertTrue(telemetry.any { it.tool == ToolKind.GET_DEVICE_STATUS })
+
+        val appInfo = bridge.buildInitialPlan("open app info for WhatsApp")
+        assertTrue(appInfo.any { it.tool == ToolKind.OPEN_APP_INFO && it.target == "WhatsApp" })
+
+        val timer = bridge.buildInitialPlan("set timer 5 minutes")
+        assertTrue(timer.any { it.tool == ToolKind.SET_TIMER_ALARM && it.target == "timer:5 minutes" })
+
+        val alarm = bridge.buildInitialPlan("set alarm 06:30")
+        assertTrue(alarm.any { it.tool == ToolKind.SET_TIMER_ALARM && it.target == "alarm:06:30" })
+
+        val calendar = bridge.buildInitialPlan("schedule meeting Design Review")
+        assertTrue(calendar.any { it.tool == ToolKind.CREATE_CALENDAR_EVENT && it.target == "Design Review" })
+
+        val media = bridge.buildInitialPlan("play song Bohemian Rhapsody")
+        assertTrue(media.any { it.tool == ToolKind.MEDIA_PLAY_SEARCH && it.target == "Bohemian Rhapsody" })
+
+        val nav = bridge.buildInitialPlan("navigate to Monas Jakarta")
+        assertTrue(nav.any { it.tool == ToolKind.OPEN_DEEP_LINK && it.target.startsWith("geo:0,0?q=") })
+
+        val email = bridge.buildInitialPlan("email team@example.com")
+        assertTrue(email.any { it.tool == ToolKind.OPEN_DEEP_LINK && it.target == "mailto:team@example.com" })
+
+        val sms = bridge.buildInitialPlan("sms 08123456789 Hello there")
+        assertTrue(sms.any { it.tool == ToolKind.OPEN_DEEP_LINK && it.target.startsWith("smsto:08123456789?body=") })
+
+        val screenshot = bridge.buildInitialPlan("take screenshot")
+        val screenshotStep = screenshot.first { it.tool == ToolKind.SYSTEM_GLOBAL_ACTION }
+        assertEquals("screenshot", screenshotStep.target)
+        assertEquals(ActionRisk.LOW, screenshotStep.risk)
+
+        val lockScreen = bridge.buildInitialPlan("lock screen")
+        val lockStep = lockScreen.first { it.tool == ToolKind.SYSTEM_GLOBAL_ACTION }
+        assertEquals("lock_screen", lockStep.target)
+        assertEquals(ActionRisk.HIGH_IMPACT, lockStep.risk)
+
+        val browserCtrl = bridge.buildInitialPlan("extract links")
+        assertTrue(browserCtrl.any { it.tool == ToolKind.BROWSER_NAVIGATE_CONTROL && it.target == "extract_links" })
+
+        val missingA11y = PermissionSnapshot(
+            overlayGranted = true,
+            accessibilityEnabled = false,
+            captureConsented = false,
+            browserReady = true,
+            userConfirmedHighImpact = false
+        )
+        assertFalse(bridge.validateStep(screenshotStep, missingA11y).allowed)
+        assertEquals(BridgeErrorCode.PERMISSION_MISSING, bridge.validateStep(screenshotStep, missingA11y).errorCode)
+
+        val grantedA11yNoConfirm = missingA11y.copy(accessibilityEnabled = true, userConfirmedHighImpact = false)
+        assertTrue(bridge.validateStep(screenshotStep, grantedA11yNoConfirm).allowed)
+        assertFalse(bridge.validateStep(lockStep, grantedA11yNoConfirm).allowed)
+        assertEquals(BridgeErrorCode.HIGH_IMPACT_CONFIRMATION_REQUIRED, bridge.validateStep(lockStep, grantedA11yNoConfirm).errorCode)
+
+        // Zero-permission intents and telemetry run even without Accessibility enabled
+        assertTrue(bridge.validateStep(telemetry.first { it.tool == ToolKind.GET_DEVICE_STATUS }, missingA11y).allowed)
+        assertTrue(bridge.validateStep(timer.first { it.tool == ToolKind.SET_TIMER_ALARM }, missingA11y).allowed)
+        assertTrue(bridge.validateStep(nav.first { it.tool == ToolKind.OPEN_DEEP_LINK }, missingA11y).allowed)
+
+        val parsed = AgentDecisionParser.parsePlanStepsJson(
+            """
+            [
+              {"title":"Telemetry","tool":"GET_DEVICE_STATUS","target":"all"},
+              {"title":"Info","tool":"OPEN_APP_INFO","target":"Chrome"},
+              {"title":"Timer","tool":"SET_TIMER_ALARM","target":"timer:2 minutes","parameters":{"spec":"2 minutes"}},
+              {"title":"Event","tool":"CREATE_CALENDAR_EVENT","target":"Sync","parameters":{"title":"Sync","description":"@last_output"}},
+              {"title":"Link","tool":"OPEN_DEEP_LINK","target":"geo:0,0?q=Jakarta"},
+              {"title":"Music","tool":"MEDIA_PLAY_SEARCH","target":"Lo-Fi Beats"},
+              {"title":"Shot","tool":"SYSTEM_GLOBAL_ACTION","target":"screenshot"},
+              {"title":"WebCtrl","tool":"BROWSER_NAVIGATE_CONTROL","target":"reload"}
+            ]
+            """.trimIndent()
+        )
+        assertEquals(8, parsed.size)
+        assertEquals(ToolKind.GET_DEVICE_STATUS, parsed[0].tool)
+        assertEquals(ToolKind.OPEN_APP_INFO, parsed[1].tool)
+        assertEquals(ToolKind.SET_TIMER_ALARM, parsed[2].tool)
+        assertEquals(ToolKind.CREATE_CALENDAR_EVENT, parsed[3].tool)
+        assertEquals("@last_output", AgentDecisionParser.extractParam(parsed[3].parametersJson, "description"))
+        assertEquals(ToolKind.OPEN_DEEP_LINK, parsed[4].tool)
+        assertEquals(ToolKind.MEDIA_PLAY_SEARCH, parsed[5].tool)
+        assertEquals(ToolKind.SYSTEM_GLOBAL_ACTION, parsed[6].tool)
+        assertEquals(ToolKind.BROWSER_NAVIGATE_CONTROL, parsed[7].tool)
+    }
+
+    @Test
+    fun providerModelCatalogCoversEveryProviderAndBrowserLiteModeBlocksHeavyAssets() {
+        ProviderType.entries.forEach { type ->
+            val presets = com.example.providers.ProviderModelCatalog.presetsFor(type)
+            assertTrue("Expected presets for $type", presets.isNotEmpty())
+        }
+
+        val browser = InternalWebViewBrowserAdapter()
+        assertTrue(browser.state.value.liteMode)
+        assertTrue(browser.shouldBlockLightweightRequest("https://cdn.example.com/hero.mp4?v=1"))
+        assertTrue(browser.shouldBlockLightweightRequest("https://fonts.example.com/font.woff2"))
+        assertTrue(browser.shouldBlockLightweightRequest("https://www.googletagmanager.com/gtag/js"))
+        assertFalse(browser.shouldBlockLightweightRequest("https://en.wikipedia.org/wiki/Kotlin"))
+
+        val toggled = browser.toggleLiteMode()
+        assertFalse(toggled)
+        assertFalse(browser.shouldBlockLightweightRequest("https://cdn.example.com/hero.mp4?v=1"))
+        assertTrue(browser.shouldBlockLightweightRequest("https://www.googletagmanager.com/gtag/js"))
+    }
+
+    @Test
+    fun autonomousAiToolNormalizationAndSpecCoverage() {
+        val rawAliasJson = """
+            [
+              {"title": "Tap Save", "tool": "tap", "label": "Save"},
+              {"title": "Scroll Down", "tool": "scroll", "action": "down"},
+              {"title": "Check Telemetry", "tool": "device_status"},
+              {"title": "Open YouTube", "tool": "launch_app", "app": "YouTube"}
+            ]
+        """.trimIndent()
+        val steps = AgentDecisionParser.parsePlanStepsJson(rawAliasJson)
+        assertEquals(4, steps.size)
+        assertEquals(ToolKind.ACCESSIBILITY_TAP, steps[0].tool)
+        assertEquals("Save", steps[0].target)
+        assertEquals(ToolKind.ACCESSIBILITY_SCROLL, steps[1].tool)
+        assertEquals("down", steps[1].target)
+        assertEquals(ToolKind.GET_DEVICE_STATUS, steps[2].tool)
+        assertEquals("all", steps[2].target)
+        assertEquals(ToolKind.OPEN_APP, steps[3].tool)
+        assertEquals("YouTube", steps[3].target)
+
+        val openBrowserPlan = bridge.buildInitialPlan("open browser")
+        assertTrue(openBrowserPlan.any { it.tool == ToolKind.BROWSER_OPEN })
+        assertTrue(bridge.isActionGoal("check my battery and wifi"))
+
+        // Verify AUTONOMOUS_TOOLS_SPEC documents every ToolKind for AI-only execution
+        val spec = com.example.agent.AgentOrchestrator.AUTONOMOUS_TOOLS_SPEC
+        ToolKind.entries.forEach { tool ->
+            assertTrue("Missing ${tool.name} in AUTONOMOUS_TOOLS_SPEC", spec.contains(tool.name))
+        }
+    }
 }

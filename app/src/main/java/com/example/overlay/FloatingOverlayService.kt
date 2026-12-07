@@ -8,10 +8,12 @@ import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -31,9 +33,9 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import androidx.core.content.res.ResourcesCompat
@@ -55,6 +57,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 class FloatingOverlayService : Service() {
 
@@ -76,6 +79,7 @@ class FloatingOverlayService : Service() {
 
     private var statusBadgeView: TextView? = null
     private var compactDotView: View? = null
+    private var compactTitleView: TextView? = null
     private var outputPreviewView: TextView? = null
     private var confirmationCard: LinearLayout? = null
     private var confirmationTitleView: TextView? = null
@@ -83,17 +87,41 @@ class FloatingOverlayService : Service() {
     private var commandInputView: EditText? = null
     private var compactContainer: LinearLayout? = null
     private var expandedContainer: LinearLayout? = null
+    private var logoAlphaSeekBar: SeekBar? = null
+    private var logoAlphaLabelView: TextView? = null
+    private var logoVisibilityToggleBtn: Button? = null
+    private var resizeSizeHintView: TextView? = null
+
     private var edgeSnapAnimator: ValueAnimator? = null
     private var orbAnimatorSet: AnimatorSet? = null
     private var confirmAnimatorSet: AnimatorSet? = null
     private var isConfirmationVisible = false
     private var lastDotColorHex: String? = null
     private var reducedMotion = false
+
+    private var currentWidthDp: Int = 310
+    private var currentHeightDp: Int = 380
+    private var currentLogoAlpha: Float = 0.94f
+    private var currentLogoVisible: Boolean = true
+    private var isUserDraggingResizeOrSlider = false
+
     private var displayTypeface: Typeface? = null
     private var bodyTypeface: Typeface? = null
     private var monoTypeface: Typeface? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_TOGGLE_LOGO) {
+            val nextVisible = !currentLogoVisible
+            currentLogoVisible = nextVisible
+            applyCompactLogoAppearance()
+            scope.launch {
+                (application as? DaiApplication)?.container?.preferencesStore?.setOverlayLogoVisible(nextVisible)
+            }
+        }
+        return START_STICKY
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -112,12 +140,27 @@ class FloatingOverlayService : Service() {
         scope.launch {
             val prefs = prefsStore?.preferences?.first()
             reducedMotion = prefs?.reducedMotion ?: false
+            currentWidthDp = prefs?.overlayWidthDp ?: 310
+            currentHeightDp = prefs?.overlayHeightDp ?: 380
+            currentLogoAlpha = prefs?.overlayLogoAlpha ?: 0.94f
+            currentLogoVisible = prefs?.overlayLogoVisible ?: true
             attachOverlay(prefs?.overlayX ?: 28, prefs?.overlayY ?: 260)
             observeAgentStatus()
         }
         scope.launch {
             prefsStore?.preferences?.collect { prefs ->
                 reducedMotion = prefs.reducedMotion
+                if (!isUserDraggingResizeOrSlider) {
+                    val sizeChanged = currentWidthDp != prefs.overlayWidthDp || currentHeightDp != prefs.overlayHeightDp
+                    currentWidthDp = prefs.overlayWidthDp
+                    currentHeightDp = prefs.overlayHeightDp
+                    currentLogoAlpha = prefs.overlayLogoAlpha
+                    currentLogoVisible = prefs.overlayLogoVisible
+                    applyCompactLogoAppearance()
+                    if (sizeChanged) {
+                        applyExpandedWindowSize()
+                    }
+                }
             }
         }
         _isRunning.value = true
@@ -125,13 +168,7 @@ class FloatingOverlayService : Service() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        val dp = resources.displayMetrics.density
-        val bounds = getSafeBounds()
-        val panelWidth = computeExpandedWidthPx(bounds, dp)
-        expandedContainer?.layoutParams = FrameLayout.LayoutParams(
-            panelWidth,
-            FrameLayout.LayoutParams.WRAP_CONTENT
-        )
+        applyExpandedWindowSize()
         rootContainer?.post { clampAndUpdatePosition(persistPosition = false) }
     }
 
@@ -156,12 +193,17 @@ class FloatingOverlayService : Service() {
         compactContainer = null
         expandedContainer = null
         compactDotView = null
+        compactTitleView = null
         statusBadgeView = null
         outputPreviewView = null
         confirmationCard = null
         confirmationTitleView = null
         pauseResumeButton = null
         commandInputView = null
+        logoAlphaSeekBar = null
+        logoAlphaLabelView = null
+        logoVisibilityToggleBtn = null
+        resizeSizeHintView = null
         scope.cancel()
     }
 
@@ -179,10 +221,24 @@ class FloatingOverlayService : Service() {
                 NotificationChannel(channelId, "D.A.I Floating Panel", NotificationManager.IMPORTANCE_LOW)
             )
         }
+        val toggleLogoPendingIntent = PendingIntent.getService(
+            this,
+            4103,
+            Intent(this, FloatingOverlayService::class.java).setAction(ACTION_TOGGLE_LOGO),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val openAppPendingIntent = PendingIntent.getActivity(
+            this,
+            4104,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
         val notif = NotificationCompat.Builder(this, channelId)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("D.A.I Floating Assistant")
-            .setContentText("Tap the floating orb to control screen actions or pause/stop tasks")
+            .setContentTitle("D.A.I Floating Orb Active")
+            .setContentText("Tap orb to expand, resize, or adjust logo visibility")
+            .setContentIntent(openAppPendingIntent)
+            .addAction(0, "Show / Hide Orb Logo", toggleLogoPendingIntent)
             .setOngoing(true)
             .build()
 
@@ -222,8 +278,75 @@ class FloatingOverlayService : Service() {
     }
 
     private fun computeExpandedWidthPx(bounds: SafeBounds, dp: Float): Int {
-        return minOf((320 * dp).toInt(), (bounds.usableWidth * 0.92f).toInt())
-            .coerceAtLeast((220 * dp).toInt())
+        val minPx = (230 * dp).toInt()
+        val maxPx = (bounds.usableWidth * 0.96f).toInt().coerceAtLeast(minPx)
+        return (currentWidthDp * dp).toInt().coerceIn(minPx, maxPx)
+    }
+
+    private fun computeExpandedHeightPx(bounds: SafeBounds, dp: Float): Int {
+        val minPx = (240 * dp).toInt()
+        val maxPx = (bounds.usableHeight * 0.88f).toInt().coerceAtLeast(minPx)
+        return (currentHeightDp * dp).toInt().coerceIn(minPx, maxPx)
+    }
+
+    private fun applyExpandedWindowSize() {
+        val expanded = expandedContainer ?: return
+        val dp = resources.displayMetrics.density
+        val bounds = getSafeBounds()
+        val w = computeExpandedWidthPx(bounds, dp)
+        val h = computeExpandedHeightPx(bounds, dp)
+        expanded.layoutParams = FrameLayout.LayoutParams(w, h)
+        resizeSizeHintView?.text = "${(w / dp).roundToInt()}×${(h / dp).roundToInt()}dp"
+        safeUpdateViewLayout(rootContainer, layoutParams)
+    }
+
+    private fun applyCompactLogoAppearance() {
+        val compact = compactContainer ?: return
+        val title = compactTitleView
+        val dot = compactDotView
+        val dp = resources.displayMetrics.density
+
+        if (currentLogoVisible) {
+            title?.visibility = View.VISIBLE
+            compact.background = GradientDrawable().apply {
+                setColor(Color.parseColor("#F00C1322"))
+                cornerRadius = 30 * dp
+                setStroke((1.3f * dp).toInt(), Color.parseColor("#8838BDF8"))
+            }
+            compact.setPadding((14 * dp).toInt(), (9 * dp).toInt(), (14 * dp).toInt(), (9 * dp).toInt())
+            compact.minimumWidth = (76 * dp).toInt()
+            compact.minimumHeight = (44 * dp).toInt()
+            compact.alpha = currentLogoAlpha.coerceIn(0.10f, 1.0f)
+            dot?.layoutParams = LinearLayout.LayoutParams((10 * dp).toInt(), (10 * dp).toInt()).apply {
+                marginEnd = (7 * dp).toInt()
+            }
+        } else {
+            // Stealth hidden mode: hides text logo & pill frame, leaving only a tiny discreet touch dot
+            title?.visibility = View.GONE
+            compact.background = GradientDrawable().apply {
+                setColor(Color.parseColor("#220C1322"))
+                cornerRadius = 22 * dp
+                setStroke((1f * dp).toInt(), Color.parseColor("#3338BDF8"))
+            }
+            compact.setPadding((10 * dp).toInt(), (10 * dp).toInt(), (10 * dp).toInt(), (10 * dp).toInt())
+            compact.minimumWidth = (30 * dp).toInt()
+            compact.minimumHeight = (30 * dp).toInt()
+            compact.alpha = minOf(currentLogoAlpha, 0.28f).coerceAtLeast(0.10f)
+            dot?.layoutParams = LinearLayout.LayoutParams((8 * dp).toInt(), (8 * dp).toInt()).apply {
+                marginEnd = 0
+            }
+        }
+        compact.requestLayout()
+
+        val pct = (currentLogoAlpha * 100f).roundToInt()
+        logoAlphaLabelView?.text = "Orb Brightness: $pct%"
+        logoVisibilityToggleBtn?.text = if (currentLogoVisible) "Hide Logo" else "Show Logo"
+        logoAlphaSeekBar?.let { bar ->
+            val targetProgress = (pct - 10).coerceIn(0, 90)
+            if (bar.progress != targetProgress) {
+                bar.progress = targetProgress
+            }
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -240,7 +363,7 @@ class FloatingOverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = initialX.coerceIn(bounds.minX + margin, (bounds.maxX - (110 * dp).toInt()).coerceAtLeast(bounds.minX + margin))
+            x = initialX.coerceIn(bounds.minX + margin, (bounds.maxX - (100 * dp).toInt()).coerceAtLeast(bounds.minX + margin))
             y = initialY.coerceIn(bounds.minY + margin, (bounds.maxY - (80 * dp).toInt()).coerceAtLeast(bounds.minY + margin))
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
                 @Suppress("DEPRECATION")
@@ -263,6 +386,8 @@ class FloatingOverlayService : Service() {
 
         rootContainer = container
         windowManager?.addView(container, params)
+        applyCompactLogoAppearance()
+        val targetAlpha = compact.alpha
         if (!reducedMotion) {
             compact.alpha = 0f
             compact.scaleX = 0.78f
@@ -277,8 +402,8 @@ class FloatingOverlayService : Service() {
                         duration = 380L
                         interpolator = IosSpringInterpolator(DaiMotion.PANEL_ENTER_DAMPING, DaiMotion.PANEL_ENTER_STIFFNESS, 0.38f)
                     },
-                    ObjectAnimator.ofFloat(compact, View.ALPHA, 1f).apply {
-                        duration = 140L
+                    ObjectAnimator.ofFloat(compact, View.ALPHA, targetAlpha).apply {
+                        duration = 160L
                         interpolator = DecelerateInterpolator()
                     }
                 )
@@ -292,15 +417,15 @@ class FloatingOverlayService : Service() {
         val cardBg = GradientDrawable().apply {
             setColor(Color.parseColor("#F00C1322"))
             cornerRadius = 30 * dp
-            setStroke((1.3f * dp).toInt(), Color.parseColor("#8038BDF8"))
+            setStroke((1.3f * dp).toInt(), Color.parseColor("#8838BDF8"))
         }
         return LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            gravity = Gravity.CENTER
             background = cardBg
             elevation = 12 * dp
-            minimumHeight = (46 * dp).toInt()
-            setPadding((15 * dp).toInt(), (10 * dp).toInt(), (15 * dp).toInt(), (10 * dp).toInt())
+            minimumHeight = (44 * dp).toInt()
+            setPadding((14 * dp).toInt(), (9 * dp).toInt(), (14 * dp).toInt(), (9 * dp).toInt())
 
             val dot = View(context).apply {
                 background = GradientDrawable().apply {
@@ -310,16 +435,17 @@ class FloatingOverlayService : Service() {
             }
             compactDotView = dot
             addView(dot, LinearLayout.LayoutParams((10 * dp).toInt(), (10 * dp).toInt()).apply {
-                marginEnd = (8 * dp).toInt()
+                marginEnd = (7 * dp).toInt()
             })
 
             val title = TextView(context).apply {
                 text = "D.A.I"
                 setTextColor(Color.WHITE)
-                textSize = 14f
+                textSize = 13.5f
                 setTypeface(displayTypeface ?: typeface, Typeface.BOLD)
                 maxLines = 1
             }
+            compactTitleView = title
             addView(title)
         }
     }
@@ -327,19 +453,19 @@ class FloatingOverlayService : Service() {
     @SuppressLint("ClickableViewAccessibility")
     private fun buildExpandedView(dp: Float, bounds: SafeBounds): LinearLayout {
         val panelBg = GradientDrawable().apply {
-            setColor(Color.parseColor("#F50B111E"))
+            setColor(Color.parseColor("#F60B111E"))
             cornerRadius = 22 * dp
-            setStroke((1.2f * dp).toInt(), Color.parseColor("#6638BDF8"))
+            setStroke((1.2f * dp).toInt(), Color.parseColor("#7038BDF8"))
         }
 
         val inputField = EditText(this).apply {
-            hint = "Tell D.A.I to tap, scroll, open app, or act..."
+            hint = "Tell D.A.I your goal — AI runs tools autonomously..."
             setHintTextColor(Color.parseColor("#88A0B8"))
             setTextColor(Color.WHITE)
-            textSize = 13f
+            textSize = 12.5f
             typeface = bodyTypeface ?: typeface
-            maxLines = 3
-            setPadding((12 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt(), (10 * dp).toInt())
+            maxLines = 2
+            setPadding((11 * dp).toInt(), (8 * dp).toInt(), (11 * dp).toInt(), (8 * dp).toInt())
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#162033"))
                 cornerRadius = 12 * dp
@@ -359,11 +485,11 @@ class FloatingOverlayService : Service() {
         statusBadgeView = statusBadge
 
         val outputPreview = TextView(this).apply {
-            text = "Ready to observe and act on your active screen."
+            text = "AI selects and executes all Android & Browser tools automatically from your goal."
             setTextColor(Color.parseColor("#CBD5E1"))
             textSize = 11.5f
             typeface = bodyTypeface ?: typeface
-            maxLines = 5
+            maxLines = 4
             ellipsize = TextUtils.TruncateAt.END
             setPadding((10 * dp).toInt(), (8 * dp).toInt(), (10 * dp).toInt(), (8 * dp).toInt())
             background = GradientDrawable().apply {
@@ -413,21 +539,23 @@ class FloatingOverlayService : Service() {
         confirmationCard = confirmBox
 
         val panelWidth = computeExpandedWidthPx(bounds, dp)
+        val panelHeight = computeExpandedHeightPx(bounds, dp)
 
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = panelBg
             elevation = 14 * dp
-            setPadding((14 * dp).toInt(), (12 * dp).toInt(), (14 * dp).toInt(), (14 * dp).toInt())
-            layoutParams = FrameLayout.LayoutParams(panelWidth, FrameLayout.LayoutParams.WRAP_CONTENT)
+            setPadding((12 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt(), (8 * dp).toInt())
+            layoutParams = FrameLayout.LayoutParams(panelWidth, panelHeight)
 
+            // Header bar (draggable)
             val header = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 val lbl = TextView(context).apply {
                     text = "⋮ D.A.I Agent Orb"
                     setTextColor(Color.WHITE)
-                    textSize = 14f
+                    textSize = 13.5f
                     setTypeface(displayTypeface ?: typeface, Typeface.BOLD)
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
@@ -435,14 +563,14 @@ class FloatingOverlayService : Service() {
                 addView(lbl, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
                 val minBtn = Button(context).apply {
-                    text = "Hide"
-                    textSize = 11f
+                    text = "–"
+                    textSize = 15f
                     typeface = bodyTypeface ?: typeface
                     isAllCaps = false
-                    minWidth = (48 * dp).toInt()
-                    minimumWidth = (48 * dp).toInt()
-                    minHeight = (40 * dp).toInt()
-                    minimumHeight = (40 * dp).toInt()
+                    minWidth = (42 * dp).toInt()
+                    minimumWidth = (42 * dp).toInt()
+                    minHeight = (36 * dp).toInt()
+                    minimumHeight = (36 * dp).toInt()
                     setTextColor(Color.parseColor("#CBD5E1"))
                     setBackgroundColor(Color.TRANSPARENT)
                     setOnClickListener { setExpanded(false) }
@@ -452,10 +580,10 @@ class FloatingOverlayService : Service() {
                 val closeBtn = Button(context).apply {
                     text = "✕"
                     textSize = 13f
-                    minWidth = (44 * dp).toInt()
-                    minimumWidth = (44 * dp).toInt()
-                    minHeight = (40 * dp).toInt()
-                    minimumHeight = (40 * dp).toInt()
+                    minWidth = (42 * dp).toInt()
+                    minimumWidth = (42 * dp).toInt()
+                    minHeight = (36 * dp).toInt()
+                    minimumHeight = (36 * dp).toInt()
                     setTextColor(Color.parseColor("#F87171"))
                     setBackgroundColor(Color.TRANSPARENT)
                     setOnClickListener { stopSelf() }
@@ -465,6 +593,7 @@ class FloatingOverlayService : Service() {
             setupDragBehavior(header, null, dp, expandOnTap = false)
             addView(header)
 
+            // Flexible scrollable body inside resizable height
             val scrollBody = ScrollView(context).apply {
                 isVerticalScrollBarEnabled = false
             }
@@ -482,21 +611,21 @@ class FloatingOverlayService : Service() {
             bodyContent.addView(
                 confirmBox,
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = (8 * dp).toInt()
+                    bottomMargin = (6 * dp).toInt()
                 }
             )
 
             bodyContent.addView(
                 outputPreview,
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = (8 * dp).toInt()
+                    bottomMargin = (7 * dp).toInt()
                 }
             )
 
             bodyContent.addView(
                 inputField,
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = (8 * dp).toInt()
+                    bottomMargin = (7 * dp).toInt()
                 }
             )
 
@@ -522,73 +651,121 @@ class FloatingOverlayService : Service() {
                 val stopBtn = makePillButton("STOP", "#DC2626", dp) {
                     (application as? DaiApplication)?.container?.orchestrator?.cancelTask(emergency = true)
                 }
-                addView(runBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = (6 * dp).toInt() })
-                addView(pauseBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = (6 * dp).toInt() })
+                addView(runBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = (5 * dp).toInt() })
+                addView(pauseBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = (5 * dp).toInt() })
                 addView(stopBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             }
             bodyContent.addView(actionRow)
 
-            // Horizontally scrollable Android Device-Control Toolbar (responsive at every DPI)
-            val screenToolsScroll = HorizontalScrollView(context).apply {
-                isHorizontalScrollBarEnabled = false
-                val toolsStrip = LinearLayout(context).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    val quickActions = listOf(
-                        "Scan" to "Observe active screen and summarize visible UI and text",
-                        "Scroll ↓" to "Scroll down",
-                        "Scroll ↑" to "Scroll up",
-                        "Swipe ←" to "Swipe left",
-                        "2x Tap" to "double tap center",
-                        "Enter" to "press enter",
-                        "Back" to "Go back",
-                        "Home" to "Go home",
-                        "Recents" to "Open recent apps",
-                        "Notifs" to "Open notifications",
-                        "Clipboard" to "Read clipboard",
-                        "Vol+" to "Volume up",
-                        "Vol-" to "Volume down",
-                        "Settings" to "Open settings"
-                    )
-                    quickActions.forEachIndexed { idx, (label, command) ->
-                        val btn = makePillButton(label, "#1E293B", dp) {
-                            dispatchAgentCommand(command, collapseAfterLaunch = true)
-                        }
-                        btn.setPadding((12 * dp).toInt(), (6 * dp).toInt(), (12 * dp).toInt(), (6 * dp).toInt())
-                        addView(btn, LinearLayout.LayoutParams(
-                            LinearLayout.LayoutParams.WRAP_CONTENT,
-                            LinearLayout.LayoutParams.WRAP_CONTENT
-                        ).apply {
-                            if (idx < quickActions.lastIndex) marginEnd = (6 * dp).toInt()
-                        })
-                    }
+            // Orb Appearance Bar: Brightness Slider + Show/Hide Logo Toggle
+            val orbAppearanceCard = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding((10 * dp).toInt(), (7 * dp).toInt(), (10 * dp).toInt(), (7 * dp).toInt())
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#11192A"))
+                    cornerRadius = 12 * dp
+                    setStroke((1 * dp).toInt(), Color.parseColor("#1E293B"))
                 }
-                addView(toolsStrip)
+
+                val topRow = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    val label = TextView(context).apply {
+                        text = "Orb Brightness: ${(currentLogoAlpha * 100f).roundToInt()}%"
+                        setTextColor(Color.parseColor("#CBD5E1"))
+                        textSize = 11f
+                        typeface = bodyTypeface ?: typeface
+                    }
+                    logoAlphaLabelView = label
+                    addView(label, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+                    val toggleBtn = makePillButton(
+                        label = if (currentLogoVisible) "Hide Logo" else "Show Logo",
+                        hexColor = "#1E293B",
+                        dp = dp
+                    ) {
+                        val next = !currentLogoVisible
+                        currentLogoVisible = next
+                        applyCompactLogoAppearance()
+                        scope.launch {
+                            (application as? DaiApplication)?.container?.preferencesStore?.setOverlayLogoVisible(next)
+                        }
+                    }
+                    toggleBtn.minHeight = (32 * dp).toInt()
+                    toggleBtn.minimumHeight = (32 * dp).toInt()
+                    toggleBtn.textSize = 10.5f
+                    toggleBtn.setPadding((10 * dp).toInt(), (4 * dp).toInt(), (10 * dp).toInt(), (4 * dp).toInt())
+                    logoVisibilityToggleBtn = toggleBtn
+                    addView(toggleBtn)
+                }
+                addView(topRow)
+
+                val seekBar = SeekBar(context).apply {
+                    max = 90 // Maps 0..90 -> 0.10f..1.00f
+                    progress = ((currentLogoAlpha * 100f).roundToInt() - 10).coerceIn(0, 90)
+                    progressTintList = ColorStateList.valueOf(Color.parseColor("#38BDF8"))
+                    thumbTintList = ColorStateList.valueOf(Color.parseColor("#38BDF8"))
+                    setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                        override fun onProgressChanged(sb: SeekBar?, value: Int, fromUser: Boolean) {
+                            if (fromUser) {
+                                val nextAlpha = ((value + 10).coerceIn(10, 100)) / 100f
+                                currentLogoAlpha = nextAlpha
+                                applyCompactLogoAppearance()
+                            }
+                        }
+
+                        override fun onStartTrackingTouch(sb: SeekBar?) {
+                            isUserDraggingResizeOrSlider = true
+                        }
+
+                        override fun onStopTrackingTouch(sb: SeekBar?) {
+                            isUserDraggingResizeOrSlider = false
+                            val savedAlpha = currentLogoAlpha
+                            scope.launch {
+                                (application as? DaiApplication)?.container?.preferencesStore?.setOverlayLogoAlpha(savedAlpha)
+                            }
+                        }
+                    })
+                }
+                logoAlphaSeekBar = seekBar
+                addView(seekBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = (2 * dp).toInt()
+                })
             }
             bodyContent.addView(
-                screenToolsScroll,
+                orbAppearanceCard,
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                    topMargin = (6 * dp).toInt()
+                    topMargin = (7 * dp).toInt()
                 }
             )
 
-            // AI Agentic Shortcut Row
+            val aiToolsHint = TextView(context).apply {
+                text = "All 40 Android & Browser tools are operated autonomously by D.A.I."
+                setTextColor(Color.parseColor("#94A3B8"))
+                textSize = 10.5f
+                typeface = bodyTypeface ?: typeface
+            }
+            bodyContent.addView(
+                aiToolsHint,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = (7 * dp).toInt()
+                }
+            )
+
+            // AI Autonomous Shortcut Row (no manual tool buttons)
             val shortcutRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
-                val autoBtn = makePillButton("Auto Act", "#0F4C81", dp) {
+                val autoBtn = makePillButton("Auto Assist", "#0F4C81", dp) {
                     dispatchAgentCommand(
-                        "Inspect current active screen, explain what is open, and suggest or execute the next helpful step",
+                        "Inspect the current active screen, understand what the user is viewing, and autonomously choose and execute the best Android, browser, translation, or memory tools to help.",
                         collapseAfterLaunch = true
                     )
-                }
-                val transBtn = makePillButton("Translate", "#1E293B", dp) {
-                    dispatchAgentCommand("Translate visible screen text", collapseAfterLaunch = true)
                 }
                 val openAppBtn = makePillButton("Open App", "#1E293B", dp) {
                     setExpanded(false)
                     startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 }
-                addView(autoBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = (5 * dp).toInt() })
-                addView(transBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = (5 * dp).toInt() })
+                addView(autoBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.3f).apply { marginEnd = (6 * dp).toInt() })
                 addView(openAppBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             }
             bodyContent.addView(
@@ -599,7 +776,88 @@ class FloatingOverlayService : Service() {
             )
 
             scrollBody.addView(bodyContent)
-            addView(scrollBody)
+            addView(scrollBody, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+
+            // Bottom Resizable Window Footer with Corner Grip
+            val footerBar = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                val hint = TextView(context).apply {
+                    text = "${(panelWidth / dp).roundToInt()}×${(panelHeight / dp).roundToInt()}dp"
+                    setTextColor(Color.parseColor("#64748B"))
+                    textSize = 10f
+                    typeface = monoTypeface ?: typeface
+                }
+                resizeSizeHintView = hint
+                addView(hint, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+                val resizeHandle = TextView(context).apply {
+                    text = "◢"
+                    textSize = 14f
+                    setTextColor(Color.parseColor("#38BDF8"))
+                    gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                    minWidth = (44 * dp).toInt()
+                    minHeight = (30 * dp).toInt()
+                    setPadding((8 * dp).toInt(), (2 * dp).toInt(), (2 * dp).toInt(), 0)
+                }
+                setupResizeBehavior(resizeHandle, this@apply, dp)
+                addView(resizeHandle)
+            }
+            addView(
+                footerBar,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = (4 * dp).toInt()
+                }
+            )
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setupResizeBehavior(handle: View, targetPanel: LinearLayout, dp: Float) {
+        var startW = 0
+        var startH = 0
+        var downX = 0f
+        var downY = 0f
+
+        handle.setOnTouchListener { _, event ->
+            val bounds = getSafeBounds()
+            val minW = (230 * dp).toInt()
+            val maxW = (bounds.usableWidth * 0.96f).toInt().coerceAtLeast(minW)
+            val minH = (240 * dp).toInt()
+            val maxH = (bounds.usableHeight * 0.88f).toInt().coerceAtLeast(minH)
+
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    isUserDraggingResizeOrSlider = true
+                    val lp = targetPanel.layoutParams
+                    startW = lp?.width?.takeIf { it > 0 } ?: targetPanel.width
+                    startH = lp?.height?.takeIf { it > 0 } ?: targetPanel.height
+                    downX = event.rawX
+                    downY = event.rawY
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val newW = (startW + (event.rawX - downX)).toInt().coerceIn(minW, maxW)
+                    val newH = (startH + (event.rawY - downY)).toInt().coerceIn(minH, maxH)
+                    targetPanel.layoutParams = FrameLayout.LayoutParams(newW, newH)
+                    currentWidthDp = (newW / dp).roundToInt()
+                    currentHeightDp = (newH / dp).roundToInt()
+                    resizeSizeHintView?.text = "${currentWidthDp}×${currentHeightDp}dp"
+                    safeUpdateViewLayout(rootContainer, layoutParams)
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    isUserDraggingResizeOrSlider = false
+                    val saveW = currentWidthDp
+                    val saveH = currentHeightDp
+                    clampAndUpdatePosition(persistPosition = true)
+                    scope.launch {
+                        (application as? DaiApplication)?.container?.preferencesStore?.saveOverlaySize(saveW, saveH)
+                    }
+                    true
+                }
+                else -> false
+            }
         }
     }
 
@@ -608,7 +866,6 @@ class FloatingOverlayService : Service() {
             setExpanded(false)
         }
         scope.launch {
-            // Brief yield so WindowManager releases overlay focus before Accessibility reads/taps underneath
             delay(140)
             (application as? DaiApplication)?.container?.orchestrator?.startInstruction(instruction)
         }
@@ -625,15 +882,15 @@ class FloatingOverlayService : Service() {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             includeFontPadding = false
-            minHeight = (40 * dp).toInt()
-            minimumHeight = (40 * dp).toInt()
+            minHeight = (38 * dp).toInt()
+            minimumHeight = (38 * dp).toInt()
             elevation = 3 * dp
             background = GradientDrawable().apply {
                 setColor(Color.parseColor(hexColor))
-                cornerRadius = 20 * dp
+                cornerRadius = 19 * dp
                 setStroke((1 * dp).toInt(), Color.parseColor("#33FFFFFF"))
             }
-            setPadding((10 * dp).toInt(), (6 * dp).toInt(), (10 * dp).toInt(), (6 * dp).toInt())
+            setPadding((10 * dp).toInt(), (5 * dp).toInt(), (10 * dp).toInt(), (5 * dp).toInt())
             setOnTouchListener { v, ev ->
                 if (!reducedMotion) {
                     when (ev.action) {
@@ -685,6 +942,8 @@ class FloatingOverlayService : Service() {
         this.isExpanded = expanded
         if (!expanded) {
             hideKeyboard(commandInputView)
+        } else {
+            applyExpandedWindowSize()
         }
 
         orbAnimatorSet?.cancel()
@@ -694,8 +953,12 @@ class FloatingOverlayService : Service() {
 
         if (incoming != null) {
             incoming.animate().cancel()
+            val targetAlpha = if (expanded) 1f else {
+                if (currentLogoVisible) currentLogoAlpha.coerceIn(0.10f, 1.0f)
+                else minOf(currentLogoAlpha, 0.28f).coerceAtLeast(0.10f)
+            }
             if (reducedMotion) {
-                incoming.alpha = 1f
+                incoming.alpha = targetAlpha
                 incoming.scaleX = 1f
                 incoming.scaleY = 1f
                 incoming.translationY = 0f
@@ -726,7 +989,7 @@ class FloatingOverlayService : Service() {
                             duration = 400L
                             interpolator = springInterp
                         },
-                        ObjectAnimator.ofFloat(incoming, View.ALPHA, 1f).apply {
+                        ObjectAnimator.ofFloat(incoming, View.ALPHA, targetAlpha).apply {
                             duration = 140L
                             interpolator = DecelerateInterpolator()
                         }
@@ -868,8 +1131,8 @@ class FloatingOverlayService : Service() {
         val dp = resources.displayMetrics.density
         val bounds = getSafeBounds()
         val margin = (8 * dp).toInt()
-        val viewW = container.width.takeIf { it > 0 } ?: (if (isExpanded) computeExpandedWidthPx(bounds, dp) else (96 * dp).toInt())
-        val viewH = container.height.takeIf { it > 0 } ?: (if (isExpanded) (300 * dp).toInt() else (48 * dp).toInt())
+        val viewW = container.width.takeIf { it > 0 } ?: (if (isExpanded) computeExpandedWidthPx(bounds, dp) else (84 * dp).toInt())
+        val viewH = container.height.takeIf { it > 0 } ?: (if (isExpanded) computeExpandedHeightPx(bounds, dp) else (46 * dp).toInt())
 
         val minX = bounds.minX + margin
         val maxX = (bounds.maxX - viewW - margin).coerceAtLeast(minX)
@@ -889,7 +1152,7 @@ class FloatingOverlayService : Service() {
 
     private fun snapToNearestEdge(params: WindowManager.LayoutParams, dp: Float) {
         val bounds = getSafeBounds()
-        val viewWidth = compactContainer?.width?.takeIf { it > 0 } ?: (96 * dp).toInt()
+        val viewWidth = compactContainer?.width?.takeIf { it > 0 } ?: (80 * dp).toInt()
         val margin = (10 * dp).toInt()
         val minX = bounds.minX + margin
         val maxX = (bounds.maxX - viewWidth - margin).coerceAtLeast(minX)
@@ -1018,7 +1281,7 @@ class FloatingOverlayService : Service() {
                 }
 
                 val text = if (task == null) {
-                    "Idle • Ready"
+                    "Idle • ${agentState.activeProviderLabel}"
                 } else {
                     val activeTitle = task.planSteps.getOrNull(task.currentStepIndex)?.title?.take(22) ?: ""
                     "${task.status.name} • ${task.currentStepIndex + 1}/${task.planSteps.size.coerceAtLeast(1)} $activeTitle".trim()
@@ -1041,7 +1304,7 @@ class FloatingOverlayService : Service() {
                         ?: agentState.latestObservation?.let { obs ->
                             "Screen: ${obs.packageName.ifBlank { "active" }} • ${obs.visibleItems.size} nodes"
                         }
-                        ?: "Ready to observe and act on your active screen."
+                        ?: "AI selects and executes all Android & Browser tools automatically from your goal."
                 }
                 outputPreviewView?.text = summaryText
             }
@@ -1049,6 +1312,8 @@ class FloatingOverlayService : Service() {
     }
 
     companion object {
+        const val ACTION_TOGGLE_LOGO = "com.example.dai.TOGGLE_ORB_LOGO"
+
         @Volatile
         private var instance: FloatingOverlayService? = null
 

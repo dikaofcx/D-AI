@@ -95,6 +95,17 @@ class DaiRepository(
                     isActiveForCategory = true
                 ),
                 ModelEntity(
+                    id = "mod_gemini_pro",
+                    providerId = "prov_gemini",
+                    modelName = "gemini-2.5-pro",
+                    displayName = "Gemini 2.5 Pro",
+                    supportsVision = true,
+                    supportsToolCalling = true,
+                    contextWindowTokens = 1_000_000,
+                    defaultTaskCategory = TaskCategory.COMPLEX_PLANNING.name,
+                    isActiveForCategory = true
+                ),
+                ModelEntity(
                     id = "mod_gemini_vision",
                     providerId = "prov_gemini",
                     modelName = "gemini-2.5-flash",
@@ -117,6 +128,17 @@ class DaiRepository(
                     isActiveForCategory = false
                 ),
                 ModelEntity(
+                    id = "mod_gpt4o",
+                    providerId = "prov_openai",
+                    modelName = "gpt-4o",
+                    displayName = "GPT-4o",
+                    supportsVision = true,
+                    supportsToolCalling = true,
+                    contextWindowTokens = 128_000,
+                    defaultTaskCategory = TaskCategory.VISION_ANALYSIS.name,
+                    isActiveForCategory = false
+                ),
+                ModelEntity(
                     id = "mod_claude_sonnet",
                     providerId = "prov_anthropic",
                     modelName = "claude-3-5-sonnet-latest",
@@ -125,6 +147,17 @@ class DaiRepository(
                     supportsToolCalling = true,
                     contextWindowTokens = 200_000,
                     defaultTaskCategory = TaskCategory.COMPLEX_PLANNING.name,
+                    isActiveForCategory = false
+                ),
+                ModelEntity(
+                    id = "mod_local_llama",
+                    providerId = "prov_local",
+                    modelName = "llama3.2",
+                    displayName = "Llama 3.2 (Local)",
+                    supportsVision = false,
+                    supportsToolCalling = true,
+                    contextWindowTokens = 32_000,
+                    defaultTaskCategory = TaskCategory.LIGHTWEIGHT_COMMAND.name,
                     isActiveForCategory = false
                 )
             )
@@ -173,6 +206,25 @@ class DaiRepository(
                 updatedAt = System.currentTimeMillis()
             )
         )
+        if (db.modelDao().getModelsForProvider(provider.id).isEmpty()) {
+            val type = runCatching { ProviderType.valueOf(provider.providerType) }.getOrDefault(ProviderType.CUSTOM)
+            val presets = com.example.providers.ProviderModelCatalog.presetsFor(type).take(2)
+            presets.forEachIndexed { idx, preset ->
+                db.modelDao().upsertModel(
+                    ModelEntity(
+                        id = "mod_${provider.id}_${idx}_${UUID.randomUUID().toString().take(4)}",
+                        providerId = provider.id,
+                        modelName = preset.modelName,
+                        displayName = preset.displayName,
+                        supportsVision = preset.supportsVision,
+                        supportsToolCalling = preset.supportsToolCalling,
+                        contextWindowTokens = preset.contextWindowTokens,
+                        defaultTaskCategory = preset.defaultTaskCategory.name,
+                        isActiveForCategory = false
+                    )
+                )
+            }
+        }
     }
 
     suspend fun updateProviderTestResult(providerId: String, status: String, message: String) {

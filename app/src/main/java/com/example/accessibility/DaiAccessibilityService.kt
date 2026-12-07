@@ -2,11 +2,14 @@ package com.example.accessibility
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
@@ -16,6 +19,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 import kotlin.coroutines.resume
 
@@ -110,6 +114,53 @@ class DaiAccessibilityService : AccessibilityService() {
         )
         _latestObservation.value = obs
         return obs
+    }
+
+    suspend fun takeStealthScreenshotBitmap(maxWidthPx: Int = 960): Bitmap? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        return withTimeoutOrNull(2500L) {
+            suspendCancellableCoroutine { cont ->
+                try {
+                    takeScreenshot(
+                        Display.DEFAULT_DISPLAY,
+                        mainExecutor,
+                        object : TakeScreenshotCallback {
+                            override fun onSuccess(screenshot: ScreenshotResult) {
+                                var hwBitmap: Bitmap? = null
+                                val softwareBitmap = try {
+                                    val buffer = screenshot.hardwareBuffer
+                                    hwBitmap = Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
+                                    val copied = hwBitmap?.copy(Bitmap.Config.ARGB_8888, false)
+                                    if (copied != null && copied.width > maxWidthPx) {
+                                        val ratio = maxWidthPx.toFloat() / copied.width.toFloat()
+                                        val targetH = (copied.height * ratio).toInt().coerceAtLeast(1)
+                                        val scaled = Bitmap.createScaledBitmap(copied, maxWidthPx, targetH, true)
+                                        if (scaled !== copied && !copied.isRecycled) copied.recycle()
+                                        scaled
+                                    } else {
+                                        copied
+                                    }
+                                } catch (_: Throwable) {
+                                    null
+                                } finally {
+                                    runCatching { screenshot.hardwareBuffer.close() }
+                                    if (hwBitmap != null && !hwBitmap.isRecycled) {
+                                        hwBitmap.recycle()
+                                    }
+                                }
+                                if (cont.isActive) cont.resume(softwareBitmap)
+                            }
+
+                            override fun onFailure(errorCode: Int) {
+                                if (cont.isActive) cont.resume(null)
+                            }
+                        }
+                    )
+                } catch (_: Throwable) {
+                    if (cont.isActive) cont.resume(null)
+                }
+            }
+        }
     }
 
     private fun collectNodes(
@@ -542,6 +593,42 @@ class DaiAccessibilityService : AccessibilityService() {
         val label = if (quickSettings) "quick settings" else "notifications"
         val ok = runCatching { performGlobalAction(action) }.getOrDefault(false)
         return if (ok) Result.success("Opened $label panel") else Result.failure(IllegalStateException("Failed to open $label"))
+    }
+
+    fun performSystemGlobalAction(mode: String): Result<String> {
+        val normalized = mode.trim().lowercase()
+        val action = when (normalized) {
+            "screenshot", "capture" -> {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                    GLOBAL_ACTION_TAKE_SCREENSHOT
+                } else {
+                    return Result.failure(IllegalStateException("Accessibility screenshot requires Android 9+."))
+                }
+            }
+            "power", "power_dialog", "power_menu" -> GLOBAL_ACTION_POWER_DIALOG
+            "split", "split_screen" -> GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN
+            "lock", "lock_screen" -> {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                    GLOBAL_ACTION_LOCK_SCREEN
+                } else {
+                    return Result.failure(IllegalStateException("Accessibility screen lock requires Android 9+."))
+                }
+            }
+            "dismiss_notifications", "close_notifications" -> {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                    GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE
+                } else {
+                    GLOBAL_ACTION_BACK
+                }
+            }
+            else -> return Result.failure(IllegalArgumentException("Unsupported system global action \"$mode\"."))
+        }
+        val ok = runCatching { performGlobalAction(action) }.getOrDefault(false)
+        return if (ok) {
+            Result.success("Executed system global action: $normalized")
+        } else {
+            Result.failure(IllegalStateException("System global action \"$normalized\" was rejected by the device."))
+        }
     }
 
     private suspend fun awaitGestureDispatch(gesture: GestureDescription): Boolean {

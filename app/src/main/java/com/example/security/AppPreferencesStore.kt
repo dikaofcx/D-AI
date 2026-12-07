@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -29,6 +30,10 @@ data class DaiPreferences(
     val memoryRetentionDays: Int = 30,
     val overlayX: Int = 32,
     val overlayY: Int = 260,
+    val overlayWidthDp: Int = 310,
+    val overlayHeightDp: Int = 380,
+    val overlayLogoAlpha: Float = 0.94f,
+    val overlayLogoVisible: Boolean = true,
     val overlayExpandedDefault: Boolean = false,
     val translationSourceLang: String = "Auto",
     val translationTargetLang: String = "Indonesian"
@@ -45,6 +50,10 @@ class AppPreferencesStore(private val context: Context) {
         val RETENTION_DAYS = intPreferencesKey("retention_days")
         val OVERLAY_X = intPreferencesKey("overlay_x")
         val OVERLAY_Y = intPreferencesKey("overlay_y")
+        val OVERLAY_WIDTH_DP = intPreferencesKey("overlay_width_dp")
+        val OVERLAY_HEIGHT_DP = intPreferencesKey("overlay_height_dp")
+        val OVERLAY_LOGO_ALPHA = floatPreferencesKey("overlay_logo_alpha")
+        val OVERLAY_LOGO_VISIBLE = booleanPreferencesKey("overlay_logo_visible")
         val OVERLAY_EXPANDED = booleanPreferencesKey("overlay_expanded")
         val TRANSLATION_SOURCE = stringPreferencesKey("translation_source")
         val TRANSLATION_TARGET = stringPreferencesKey("translation_target")
@@ -63,6 +72,10 @@ class AppPreferencesStore(private val context: Context) {
             memoryRetentionDays = prefs[Keys.RETENTION_DAYS] ?: 30,
             overlayX = prefs[Keys.OVERLAY_X] ?: 32,
             overlayY = prefs[Keys.OVERLAY_Y] ?: 260,
+            overlayWidthDp = (prefs[Keys.OVERLAY_WIDTH_DP] ?: 310).coerceIn(220, 620),
+            overlayHeightDp = (prefs[Keys.OVERLAY_HEIGHT_DP] ?: 380).coerceIn(220, 760),
+            overlayLogoAlpha = (prefs[Keys.OVERLAY_LOGO_ALPHA] ?: 0.94f).coerceIn(0.10f, 1.0f),
+            overlayLogoVisible = prefs[Keys.OVERLAY_LOGO_VISIBLE] ?: true,
             overlayExpandedDefault = prefs[Keys.OVERLAY_EXPANDED] ?: false,
             translationSourceLang = prefs[Keys.TRANSLATION_SOURCE] ?: "Auto",
             translationTargetLang = prefs[Keys.TRANSLATION_TARGET] ?: "Indonesian"
@@ -100,6 +113,25 @@ class AppPreferencesStore(private val context: Context) {
         context.daiDataStore.edit {
             it[Keys.OVERLAY_X] = x
             it[Keys.OVERLAY_Y] = y
+        }
+    }
+
+    suspend fun saveOverlaySize(widthDp: Int, heightDp: Int) {
+        context.daiDataStore.edit {
+            it[Keys.OVERLAY_WIDTH_DP] = widthDp.coerceIn(220, 620)
+            it[Keys.OVERLAY_HEIGHT_DP] = heightDp.coerceIn(220, 760)
+        }
+    }
+
+    suspend fun setOverlayLogoAlpha(alpha: Float) {
+        context.daiDataStore.edit {
+            it[Keys.OVERLAY_LOGO_ALPHA] = alpha.coerceIn(0.10f, 1.0f)
+        }
+    }
+
+    suspend fun setOverlayLogoVisible(visible: Boolean) {
+        context.daiDataStore.edit {
+            it[Keys.OVERLAY_LOGO_VISIBLE] = visible
         }
     }
 

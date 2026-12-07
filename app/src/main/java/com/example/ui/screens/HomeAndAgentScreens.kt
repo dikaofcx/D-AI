@@ -95,12 +95,64 @@ fun HomeScreen(
     onToggleOverlay: () -> Unit,
     onNavigate: (String) -> Unit,
     onPauseResume: () -> Unit,
-    onEmergencyStop: () -> Unit
+    onEmergencyStop: () -> Unit,
+    onActivateModel: (ModelEntity) -> Unit = {}
 ) {
     var commandText by remember { mutableStateOf("") }
+    var showModelSwitcher by remember { mutableStateOf(false) }
     val activeModel = models.firstOrNull { it.isActiveForCategory } ?: models.firstOrNull()
     val enabledProviderCount = providers.count { it.enabled }
     val taskStatus = agentState.activeTask?.status ?: TaskStatus.IDLE
+
+    if (showModelSwitcher) {
+        com.example.ui.components.DAIBottomSheet(
+            title = "Switch Active Model",
+            onDismiss = { showModelSwitcher = false }
+        ) {
+            if (models.isEmpty()) {
+                Text("No models configured yet. Open Providers to add one.", style = MaterialTheme.typography.bodySmall)
+            } else {
+                providers.forEach { prov ->
+                    val provModels = models.filter { it.providerId == prov.id }
+                    if (provModels.isNotEmpty()) {
+                        Text(
+                            "${prov.displayName}${if (prov.enabled) "" else " (Disabled)"}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            provModels.forEach { mod ->
+                                DAIFloatingPillChip(
+                                    label = mod.displayName,
+                                    selected = mod.isActiveForCategory,
+                                    onClick = {
+                                        onActivateModel(mod)
+                                        showModelSwitcher = false
+                                    },
+                                    reducedMotion = reducedMotion,
+                                    testTag = "home_switch_model_${mod.id}"
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                    }
+                }
+            }
+            DAIButton(
+                text = "Configure Providers & Custom Models",
+                onClick = {
+                    showModelSwitcher = false
+                    onNavigate(DaiRoutes.PROVIDERS)
+                },
+                style = DaiButtonStyle.TONAL,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
 
     val bottomDockPadding = LocalDockBottomPadding.current
 
@@ -157,11 +209,13 @@ fun HomeScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Surface(
+                            onClick = { showModelSwitcher = true },
                             shape = RoundedCornerShape(50),
-                            color = Color(0x3338BDF8)
+                            color = Color(0x3338BDF8),
+                            modifier = Modifier.testTag("home_active_model_picker")
                         ) {
                             Text(
-                                text = activeModel?.displayName ?: "No Active Model",
+                                text = "${activeModel?.displayName ?: "Pick Model"} ▾",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = Color(0xFFBAE6FD),
                                 maxLines = 1,

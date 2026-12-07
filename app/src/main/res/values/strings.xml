@@ -8,5 +8,5 @@
     <string name="error_empty_instruction">Enter an instruction for D.A.I to plan and execute.</string>
     <string name="error_permission_overlay">Display over other apps permission is required for the floating panel.</string>
     <string name="error_permission_accessibility">Accessibility Service must be enabled to observe UI structure and run screen actions.</string>
-    <string name="error_permission_capture">Screen capture consent is required for visual screen observation and OCR.</string>
+    <string name="error_permission_capture">Stealth Accessibility vision requires Accessibility Service enabled (Android 11+) or Photo Picker OCR.</string>
 </resources>

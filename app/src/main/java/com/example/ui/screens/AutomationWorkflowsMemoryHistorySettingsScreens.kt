@@ -56,12 +56,14 @@ import kotlin.math.roundToInt
 @Composable
 fun AutomationScreen(
     permissions: DevicePermissionsState,
+    preferences: DaiPreferences,
     overlayRunning: Boolean,
     onToggleOverlay: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
-    onRequestCaptureConsent: () -> Unit,
-    onStopCapture: () -> Unit,
+    onOverlayLogoAlphaChange: (Float) -> Unit,
+    onOverlayLogoVisibleChange: (Boolean) -> Unit,
+    onResetOverlayWindowSize: () -> Unit,
     onEmergencyStop: () -> Unit
 ) {
     LazyColumn(
@@ -72,7 +74,7 @@ fun AutomationScreen(
         item {
             Text("Automation & Overlay", style = MaterialTheme.typography.headlineMedium)
             Text(
-                "Manage Android system permissions, floating orb panel, and emergency stop.",
+                "Manage stealth permissions, floating orb logo visibility, window sizing, and emergency stop.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -83,8 +85,8 @@ fun AutomationScreen(
                 Text("Floating Assistant Overlay", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    if (overlayRunning) "Floating orb is active on screen with edge-snap and compact/expanded modes."
-                    else "Launch the draggable floating panel to control D.A.I from any app.",
+                    if (overlayRunning) "Floating orb is active (${preferences.overlayWidthDp}×${preferences.overlayHeightDp}dp). Drag bottom-right corner to resize."
+                    else "Launch the resizable floating panel to control D.A.I from any app.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -113,6 +115,48 @@ fun AutomationScreen(
         }
 
         item {
+            DAICard(modifier = Modifier.fillMaxWidth()) {
+                Text("Floating Orb Appearance", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Show Orb Logo", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            if (preferences.overlayLogoVisible) "Orb emblem is visible on screen."
+                            else "Stealth hidden mode: tiny ghost touch-handle only (tap corner or notification to restore).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = preferences.overlayLogoVisible,
+                        onCheckedChange = onOverlayLogoVisibleChange,
+                        modifier = Modifier.testTag("automation_orb_logo_visible_switch")
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Orb Logo Brightness / Opacity: ${(preferences.overlayLogoAlpha * 100f).roundToInt()}%",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Slider(
+                    value = preferences.overlayLogoAlpha,
+                    onValueChange = onOverlayLogoAlphaChange,
+                    valueRange = 0.10f..1.0f,
+                    modifier = Modifier.testTag("automation_orb_alpha_slider")
+                )
+                Spacer(Modifier.height(4.dp))
+                DAIButton(
+                    text = "Reset Floating Window Size (${preferences.overlayWidthDp}×${preferences.overlayHeightDp}dp)",
+                    onClick = onResetOverlayWindowSize,
+                    style = DaiButtonStyle.OUTLINE,
+                    modifier = Modifier.fillMaxWidth(),
+                    testTag = "automation_reset_overlay_size_button"
+                )
+            }
+        }
+
+        item {
             PermissionStatusCard(
                 title = "Display Over Other Apps",
                 granted = permissions.overlayGranted,
@@ -123,20 +167,11 @@ fun AutomationScreen(
         }
         item {
             PermissionStatusCard(
-                title = "Accessibility Service",
+                title = "Accessibility & Stealth Vision",
                 granted = permissions.accessibilityEnabled,
-                detail = "Required to inspect UI node trees and execute authorized taps, scrolls, or text inputs.",
+                detail = "Enables UI tree inspection, human touch gestures, and silent Android 11+ screen capture without any Share Screen or MediaProjection indicator.",
                 actionLabel = "Open Accessibility Settings",
                 onAction = onOpenAccessibilitySettings
-            )
-        }
-        item {
-            PermissionStatusCard(
-                title = "MediaProjection Screen Capture",
-                granted = permissions.captureConsented,
-                detail = "System-consented screen frame capture for visual analysis & OCR. Stops immediately on revoke or stop.",
-                actionLabel = if (permissions.captureConsented) "Stop Projection" else "Request Capture Consent",
-                onAction = if (permissions.captureConsented) onStopCapture else onRequestCaptureConsent
             )
         }
     }

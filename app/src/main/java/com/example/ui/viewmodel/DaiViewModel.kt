@@ -1,7 +1,6 @@
 package com.example.ui.viewmodel
 
 import android.app.Application
-import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -127,7 +126,7 @@ class DaiViewModel(application: Application) : AndroidViewModel(application) {
     val permissions: StateFlow<DevicePermissionsState> = permissionMonitor.state
     val overlayRunning: StateFlow<Boolean> = FloatingOverlayService.isRunning
     val accessibilityConnected: StateFlow<Boolean> = DaiAccessibilityService.isConnected
-    val captureActive: StateFlow<Boolean> = captureManager.isProjectionActive
+    val captureActive: StateFlow<Boolean> = captureManager.isStealthVisionConnected
 
     private val _testingProviderId = MutableStateFlow<String?>(null)
     val testingProviderId: StateFlow<String?> = _testingProviderId.asStateFlow()
@@ -146,7 +145,7 @@ class DaiViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshPermissions() {
-        permissionMonitor.refresh(captureManager.isProjectionActive.value)
+        permissionMonitor.refresh(captureManager.isStealthVisionAvailable())
     }
 
     fun clearSnackbar() {
@@ -166,7 +165,7 @@ class DaiViewModel(application: Application) : AndroidViewModel(application) {
             showMessage("Enter an instruction first.")
             return
         }
-        DaiForegroundService.start(getApplication(), captureManager.isProjectionActive.value)
+        DaiForegroundService.start(getApplication())
         orchestrator.startInstruction(instruction)
     }
 
@@ -184,21 +183,19 @@ class DaiViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun onMediaProjectionResult(resultCode: Int, data: Intent?) {
-        if (resultCode == android.app.Activity.RESULT_OK && data != null) {
-            DaiForegroundService.start(getApplication(), withMediaProjection = true)
-            val ok = captureManager.onConsentResult(resultCode, data)
-            refreshPermissions()
-            showMessage(if (ok) "Screen capture session active." else "Could not start MediaProjection.")
-        } else {
-            showMessage("Screen capture consent declined.")
-        }
+    fun setOverlayLogoAlpha(alpha: Float) {
+        viewModelScope.launch { prefsStore.setOverlayLogoAlpha(alpha) }
     }
 
-    fun stopMediaProjection() {
-        captureManager.stopProjection()
-        refreshPermissions()
-        showMessage("Screen capture stopped.")
+    fun setOverlayLogoVisible(visible: Boolean) {
+        viewModelScope.launch { prefsStore.setOverlayLogoVisible(visible) }
+    }
+
+    fun resetOverlayWindowSize() {
+        viewModelScope.launch {
+            prefsStore.saveOverlaySize(310, 380)
+            showMessage("Floating panel size reset to default.")
+        }
     }
 
     fun observeActiveContext() {
@@ -352,7 +349,8 @@ class DaiViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _testingProviderId.value = provider.id
             val key = repository.getDecryptedApiKey(provider.secretRef)
-            val model = repository.getAllModelsOnce().firstOrNull { it.providerId == provider.id }?.modelName.orEmpty()
+            val providerModels = repository.getAllModelsOnce().filter { it.providerId == provider.id }
+            val model = (providerModels.firstOrNull { it.isActiveForCategory } ?: providerModels.firstOrNull())?.modelName.orEmpty()
             val result = providerClient.testConnection(provider, key, model)
             repository.updateProviderTestResult(
                 providerId = provider.id,
@@ -376,7 +374,10 @@ class DaiViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun activateModel(model: ModelEntity) {
-        viewModelScope.launch { repository.setModelActiveForCategory(model) }
+        viewModelScope.launch {
+            repository.setModelActiveForCategory(model)
+            showMessage("Active model set to ${model.displayName}.")
+        }
     }
 
     fun deleteModel(id: String) {
@@ -419,7 +420,7 @@ class DaiViewModel(application: Application) : AndroidViewModel(application) {
             showMessage("Workflow blocked: missing permission(s) ${missing.joinToString(", ")}")
             return
         }
-        DaiForegroundService.start(getApplication(), captureManager.isProjectionActive.value)
+        DaiForegroundService.start(getApplication())
         orchestrator.startWorkflow(workflow)
     }
 

@@ -1,21 +1,13 @@
 package com.example.capture
 
-import android.annotation.SuppressLint
-import android.app.Activity
+import android.app.ActivityManager
 import android.content.Context
-import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.PixelFormat
-import android.hardware.display.DisplayManager
-import android.hardware.display.VirtualDisplay
-import android.media.ImageReader
-import android.media.projection.MediaProjection
-import android.media.projection.MediaProjectionManager
 import android.net.Uri
-import android.os.Handler
-import android.os.Looper
+import android.os.Build
 import android.util.Base64
+import com.example.accessibility.DaiAccessibilityService
 import com.example.bridge.ScreenObservation
 import com.example.bridge.VisibleTextItem
 import com.google.mlkit.vision.common.InputImage
@@ -27,148 +19,38 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 
+/**
+ * Silent screen observation & OCR manager.
+ * Intentionally avoids MediaProjection / system Share-Screen dialogs and VirtualDisplays,
+ * relying instead on Android 11+ Accessibility stealth screenshots, live UI node inspection,
+ * and zero-permission Android Photo Picker OCR.
+ */
 class ScreenCaptureManager(private val context: Context) {
 
-    private val projectionManager: MediaProjectionManager? =
-        context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
-
-    private var mediaProjection: MediaProjection? = null
-
-    private val _isProjectionActive = MutableStateFlow(false)
-    val isProjectionActive: StateFlow<Boolean> = _isProjectionActive.asStateFlow()
+    val isStealthVisionConnected: StateFlow<Boolean> = DaiAccessibilityService.isConnected
 
     private val _lastOcrObservation = MutableStateFlow<ScreenObservation?>(null)
     val lastOcrObservation: StateFlow<ScreenObservation?> = _lastOcrObservation.asStateFlow()
 
-    fun createCaptureConsentIntent(): Intent? {
-        return projectionManager?.createScreenCaptureIntent()
-    }
-
-    fun onConsentResult(resultCode: Int, data: Intent?): Boolean {
-        val mgr = projectionManager
-        if (resultCode != Activity.RESULT_OK || data == null || mgr == null) {
-            stopProjection()
-            return false
-        }
-        stopProjection()
-        val projection = runCatching {
-            mgr.getMediaProjection(resultCode, data)
-        }.getOrNull() ?: return false
-
-        projection.registerCallback(object : MediaProjection.Callback() {
-            override fun onStop() {
-                _isProjectionActive.value = false
-                mediaProjection = null
-            }
-        }, Handler(Looper.getMainLooper()))
-
-        mediaProjection = projection
-        _isProjectionActive.value = true
-        return true
-    }
-
-    fun stopProjection() {
-        runCatching { mediaProjection?.stop() }
-        mediaProjection = null
-        _isProjectionActive.value = false
-    }
-
     private val isLowRamDevice: Boolean by lazy {
-        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         am?.isLowRamDevice == true
     }
 
-    @SuppressLint("WrongConstant")
-    suspend fun captureSingleFrame(): Bitmap? = withContext(Dispatchers.IO) {
-        val projection = mediaProjection ?: return@withContext null
-        val dm = context.resources.displayMetrics
-        val rawW = dm.widthPixels.coerceAtLeast(720)
-        val rawH = dm.heightPixels.coerceAtLeast(1280)
-        // Downsample capture virtual display on low-RAM devices to stay fast & crash-free
-        val scale = if (isLowRamDevice && rawW > 720) 720f / rawW.toFloat() else 1f
-        val width = (rawW * scale).toInt().coerceAtLeast(480)
-        val height = (rawH * scale).toInt().coerceAtLeast(800)
-        val density = dm.densityDpi
+    fun isStealthVisionAvailable(): Boolean {
+        return DaiAccessibilityService.currentInstance() != null &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+    }
 
-        var imageReader: ImageReader? = null
-        var virtualDisplay: VirtualDisplay? = null
-
-        return@withContext withTimeoutOrNull(3000L) {
-            suspendCancellableCoroutine<Bitmap?> { cont ->
-                val handled = AtomicBoolean(false)
-                try {
-                    val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
-                    imageReader = reader
-                    virtualDisplay = projection.createVirtualDisplay(
-                        "DAI_Capture",
-                        width,
-                        height,
-                        density,
-                        DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                        reader.surface,
-                        null,
-                        Handler(Looper.getMainLooper())
-                    )
-
-                    reader.setOnImageAvailableListener({ r ->
-                        if (!handled.compareAndSet(false, true)) return@setOnImageAvailableListener
-                        val image = runCatching { r.acquireLatestImage() }.getOrNull()
-                        if (image != null) {
-                            var rowBitmap: Bitmap? = null
-                            val cropped = try {
-                                val plane = image.planes[0]
-                                val buffer = plane.buffer
-                                val pixelStride = plane.pixelStride
-                                val rowStride = plane.rowStride
-                                val rowPadding = rowStride - pixelStride * width
-                                rowBitmap = Bitmap.createBitmap(
-                                    width + rowPadding / pixelStride,
-                                    height,
-                                    Bitmap.Config.ARGB_8888
-                                )
-                                rowBitmap.copyPixelsFromBuffer(buffer)
-                                Bitmap.createBitmap(rowBitmap, 0, 0, width, height)
-                            } finally {
-                                image.close()
-                                if (rowBitmap != null && !rowBitmap.isRecycled) {
-                                    // Recycle intermediate padded bitmap only if distinct
-                                }
-                            }
-                            if (rowBitmap != null && cropped !== rowBitmap && !rowBitmap.isRecycled) {
-                                rowBitmap.recycle()
-                            }
-
-                            runCatching {
-                                virtualDisplay?.release()
-                                r.close()
-                            }
-                            if (cont.isActive) cont.resume(cropped)
-                        } else {
-                            handled.set(false)
-                        }
-                    }, Handler(Looper.getMainLooper()))
-
-                    cont.invokeOnCancellation {
-                        runCatching {
-                            virtualDisplay?.release()
-                            imageReader?.close()
-                        }
-                    }
-                } catch (_: Throwable) {
-                    runCatching {
-                        virtualDisplay?.release()
-                        imageReader?.close()
-                    }
-                    if (cont.isActive) cont.resume(null)
-                }
-            }
-        }
+    suspend fun captureStealthFrame(): Bitmap? {
+        val svc = DaiAccessibilityService.currentInstance() ?: return null
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val maxW = if (isLowRamDevice) 640 else 960
+        return svc.takeStealthScreenshotBitmap(maxWidthPx = maxW)
     }
 
     suspend fun runOcrOnUri(uri: Uri, includeBase64: Boolean): ScreenObservation = withContext(Dispatchers.IO) {
@@ -213,25 +95,28 @@ class ScreenCaptureManager(private val context: Context) {
         }.getOrNull()
     }
 
-    suspend fun runOcrOnBitmap(bitmap: Bitmap, includeBase64: Boolean, sourceTag: String = "MEDIA_PROJECTION_OCR"): ScreenObservation =
-        withContext(Dispatchers.IO) {
-            val image = InputImage.fromBitmap(bitmap, 0)
-            val result = recognizeInputImage(image)
-            val encoded = if (includeBase64) encodeBitmapJpeg(bitmap) else null
-            val obs = ScreenObservation(
-                observationId = "ocr_${UUID.randomUUID().toString().take(8)}",
-                timestamp = System.currentTimeMillis(),
-                widthPx = bitmap.width,
-                heightPx = bitmap.height,
-                sourceTypes = listOf(sourceTag),
-                visibleItems = result.first,
-                ocrFullText = result.second,
-                captureLimitations = if (result.second.isBlank()) listOf("No readable text detected on captured screen.") else emptyList(),
-                screenshotBase64 = encoded
-            )
-            _lastOcrObservation.value = obs
-            obs
-        }
+    suspend fun runOcrOnBitmap(
+        bitmap: Bitmap,
+        includeBase64: Boolean,
+        sourceTag: String = "STEALTH_A11Y_OCR"
+    ): ScreenObservation = withContext(Dispatchers.IO) {
+        val image = InputImage.fromBitmap(bitmap, 0)
+        val result = recognizeInputImage(image)
+        val encoded = if (includeBase64) encodeBitmapJpeg(bitmap) else null
+        val obs = ScreenObservation(
+            observationId = "ocr_${UUID.randomUUID().toString().take(8)}",
+            timestamp = System.currentTimeMillis(),
+            widthPx = bitmap.width,
+            heightPx = bitmap.height,
+            sourceTypes = listOf(sourceTag),
+            visibleItems = result.first,
+            ocrFullText = result.second,
+            captureLimitations = if (result.second.isBlank()) listOf("No readable text detected on captured screen.") else emptyList(),
+            screenshotBase64 = encoded
+        )
+        _lastOcrObservation.value = obs
+        obs
+    }
 
     private suspend fun recognizeInputImage(inputImage: InputImage): Pair<List<VisibleTextItem>, String> {
         val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)

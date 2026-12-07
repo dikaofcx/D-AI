@@ -1,13 +1,21 @@
 package com.example.app
 
 import android.app.Application
+import android.app.SearchManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.BatteryManager
+import android.provider.AlarmClock
+import android.provider.CalendarContract
+import android.provider.MediaStore
 import android.provider.Settings
 import android.view.KeyEvent
 import com.example.accessibility.DaiAccessibilityService
@@ -44,25 +52,27 @@ class AndroidAgentDriver(
         return PermissionSnapshot(
             overlayGranted = permissionMonitor.isOverlayGranted(),
             accessibilityEnabled = permissionMonitor.isAccessibilityServiceEnabled(),
-            captureConsented = captureManager.isProjectionActive.value,
+            captureConsented = captureManager.isStealthVisionAvailable(),
             browserReady = true,
             userConfirmedHighImpact = userConfirmedHighImpact
         )
     }
 
     override suspend fun observeScreen(includeScreenshot: Boolean): ScreenObservation {
-        val frame = if (captureManager.isProjectionActive.value) {
+        val a11yService = DaiAccessibilityService.currentInstance()
+        val a11yObs = a11yService?.captureSnapshot()
+            ?: DaiAccessibilityService.latestObservation.value
+
+        val needOcrOrFrame = includeScreenshot || (a11yObs != null && a11yObs.visibleItems.isEmpty())
+        val frame = if (needOcrOrFrame && captureManager.isStealthVisionAvailable()) {
             FloatingOverlayService.withOverlayPassThrough {
-                captureManager.captureSingleFrame()
+                captureManager.captureStealthFrame()
             }
         } else null
 
-        val a11yObs = DaiAccessibilityService.currentInstance()?.captureSnapshot()
-            ?: DaiAccessibilityService.latestObservation.value
-
         val ocrObs = if (frame != null) {
             try {
-                captureManager.runOcrOnBitmap(frame, includeScreenshot)
+                captureManager.runOcrOnBitmap(frame, includeScreenshot, sourceTag = "STEALTH_A11Y_OCR")
             } finally {
                 if (!frame.isRecycled) frame.recycle()
             }
@@ -75,12 +85,12 @@ class AndroidAgentDriver(
         }
         val sources = buildList {
             if (a11yObs != null) add("ACCESSIBILITY")
-            if (ocrObs != null) add("MEDIA_PROJECTION_OCR")
+            if (ocrObs != null) add("STEALTH_A11Y_OCR")
             if (browserState.extractedText.isNotBlank()) add("BROWSER_DOM")
         }
         val limitations = buildList {
             if (a11yObs == null) add("Accessibility Service is disabled or no external window snapshot available.")
-            if (!captureManager.isProjectionActive.value) add("MediaProjection capture is not active.")
+            if (!captureManager.isStealthVisionAvailable()) add("Stealth Accessibility screenshot requires Android 11+ with Accessibility enabled.")
         }
 
         val combinedText = buildString {
@@ -139,11 +149,11 @@ class AndroidAgentDriver(
                     svc.scrollWindow("down")
                     delay(420)
                     svc.captureSnapshot()
-                    if (captureManager.isProjectionActive.value) {
-                        val frame = captureManager.captureSingleFrame()
+                    if (captureManager.isStealthVisionAvailable()) {
+                        val frame = captureManager.captureStealthFrame()
                         if (frame != null) {
                             try {
-                                captureManager.runOcrOnBitmap(frame, includeBase64 = false)
+                                captureManager.runOcrOnBitmap(frame, includeBase64 = false, sourceTag = "STEALTH_A11Y_OCR")
                             } finally {
                                 if (!frame.isRecycled) frame.recycle()
                             }
@@ -389,10 +399,20 @@ class AndroidAgentDriver(
     }
 
     override suspend fun launchInstalledApp(appQuery: String): Result<String> {
+        val resolved = resolveInstalledAppMatch(appQuery)
+            ?: return Result.failure(IllegalStateException("No installed launcher app matched \"${appQuery.trim()}\". Try LIST_INSTALLED_APPS to discover exact names."))
+        val (label, pkg) = resolved
+        val launchIntent = appContext.packageManager.getLaunchIntentForPackage(pkg)
+            ?: return Result.failure(IllegalStateException("Cannot launch \"${appQuery.trim()}\" ($pkg)."))
+        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        appContext.startActivity(launchIntent)
+        delay(450)
+        return Result.success("Launched $label ($pkg)")
+    }
+
+    private fun resolveInstalledAppMatch(appQuery: String): Pair<String, String>? {
         val rawQuery = appQuery.trim()
-        if (rawQuery.isBlank()) {
-            return Result.failure(IllegalArgumentException("App name cannot be empty."))
-        }
+        if (rawQuery.isBlank()) return null
         val aliasMap = mapOf(
             "yt" to "youtube",
             "wa" to "whatsapp",
@@ -410,16 +430,10 @@ class AndroidAgentDriver(
             "notes" to "keep"
         )
         val query = aliasMap[rawQuery.lowercase()] ?: rawQuery
-
         val pm = appContext.packageManager
-        val directIntent = pm.getLaunchIntentForPackage(query)
-        if (directIntent != null) {
-            directIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            appContext.startActivity(directIntent)
-            delay(450)
-            return Result.success("Launched package $query")
+        if (pm.getLaunchIntentForPackage(query) != null) {
+            return query to query
         }
-
         val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val candidates = pm.queryIntentActivities(launcherIntent, PackageManager.MATCH_ALL)
         val queryTokens = query.lowercase().split(Regex("""\s+""")).filter { it.length >= 2 }
@@ -432,18 +446,174 @@ class AndroidAgentDriver(
         } ?: candidates.firstOrNull { info ->
             val hay = "${info.loadLabel(pm)} ${info.activityInfo.packageName}".lowercase()
             queryTokens.isNotEmpty() && queryTokens.all { tok -> hay.contains(tok) }
-        }
+        } ?: return null
+        return match.loadLabel(pm).toString().trim() to match.activityInfo.packageName
+    }
 
-        if (match == null) {
-            return Result.failure(IllegalStateException("No installed launcher app matched \"$rawQuery\". Try LIST_INSTALLED_APPS to discover exact names."))
+    override suspend fun openAppInfo(appQuery: String): Result<String> {
+        val (label, pkg) = resolveInstalledAppMatch(appQuery)
+            ?: return Result.failure(IllegalStateException("No installed app matched \"$appQuery\" for App Info."))
+        return runCatching {
+            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", pkg, null)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            appContext.startActivity(intent)
+            delay(350)
+            "Opened App Info for $label ($pkg)"
         }
-        val pkg = match.activityInfo.packageName
-        val launchIntent = pm.getLaunchIntentForPackage(pkg)
-            ?: return Result.failure(IllegalStateException("Cannot launch \"$rawQuery\" ($pkg)."))
-        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        appContext.startActivity(launchIntent)
-        delay(450)
-        return Result.success("Launched ${match.loadLabel(pm)} ($pkg)")
+    }
+
+    override suspend fun getDeviceStatus(): Result<String> {
+        return runCatching {
+            val batteryIntent = appContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val level = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            val scale = batteryIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100)?.coerceAtLeast(1) ?: 100
+            val pct = if (level >= 0) (level * 100) / scale else -1
+            val status = batteryIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+            val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+
+            val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
+            val networkDesc = when {
+                caps == null -> "Offline"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Cellular"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
+                else -> "Connected"
+            }
+
+            val audio = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            val volPct = if (audio != null) {
+                val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                (audio.getStreamVolume(AudioManager.STREAM_MUSIC) * 100) / max
+            } else -1
+            val ringer = when (audio?.ringerMode) {
+                AudioManager.RINGER_MODE_SILENT -> "Silent"
+                AudioManager.RINGER_MODE_VIBRATE -> "Vibrate"
+                AudioManager.RINGER_MODE_NORMAL -> "Normal"
+                else -> "Unknown"
+            }
+
+            val dm = appContext.resources.displayMetrics
+            "Device Status — Battery: ${if (pct >= 0) "$pct%" else "N/A"} (${if (charging) "Charging" else "Discharging"}), " +
+                "Network: $networkDesc, Media Volume: ${if (volPct >= 0) "$volPct%" else "N/A"}, " +
+                "Ringer: $ringer, Display: ${dm.widthPixels}x${dm.heightPixels} (${dm.densityDpi}dpi)"
+        }
+    }
+
+    override suspend fun setTimerOrAlarm(target: String, spec: String): Result<String> {
+        return runCatching {
+            val combined = "$target $spec".trim()
+            val isAlarm = target.startsWith("alarm", ignoreCase = true) ||
+                combined.contains(":") ||
+                Regex("""\b(am|pm)\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined)
+
+            if (isAlarm) {
+                val clean = combined.removePrefix("alarm:").trim()
+                val match = Regex("""(\d{1,2})(?::(\d{2}))?\s*(am|pm)?""", RegexOption.IGNORE_CASE).find(clean)
+                var hour = match?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 7
+                val min = match?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0
+                val ampm = match?.groupValues?.getOrNull(3)?.lowercase().orEmpty()
+                if (ampm == "pm" && hour in 1..11) hour += 12
+                if (ampm == "am" && hour == 12) hour = 0
+                hour = hour.coerceIn(0, 23)
+                val safeMin = min.coerceIn(0, 59)
+
+                val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+                    putExtra(AlarmClock.EXTRA_HOUR, hour)
+                    putExtra(AlarmClock.EXTRA_MINUTES, safeMin)
+                    putExtra(AlarmClock.EXTRA_MESSAGE, "D.A.I Alarm")
+                    putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                appContext.startActivity(intent)
+                delay(300)
+                "Opened Clock to set alarm for %02d:%02d".format(hour, safeMin)
+            } else {
+                val clean = combined.removePrefix("timer:").trim().lowercase()
+                val num = Regex("""(\d+)""").find(clean)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 60
+                val seconds = when {
+                    clean.contains("hour") || clean.contains("jam") -> num * 3600
+                    clean.contains("min") || clean.contains("menit") -> num * 60
+                    clean.contains("sec") || clean.contains("detik") || clean.endsWith("s") -> num
+                    else -> num * 60
+                }.coerceIn(1, 86400)
+
+                val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
+                    putExtra(AlarmClock.EXTRA_LENGTH, seconds)
+                    putExtra(AlarmClock.EXTRA_MESSAGE, "D.A.I Timer")
+                    putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                appContext.startActivity(intent)
+                delay(300)
+                "Opened Clock timer for ${seconds}s"
+            }
+        }
+    }
+
+    override suspend fun createCalendarEvent(title: String, description: String): Result<String> {
+        return runCatching {
+            val cleanTitle = title.trim().ifBlank { "D.A.I Event" }
+            val startMs = System.currentTimeMillis() + 3_600_000L
+            val intent = Intent(Intent.ACTION_INSERT).apply {
+                data = CalendarContract.Events.CONTENT_URI
+                putExtra(CalendarContract.Events.TITLE, cleanTitle)
+                if (description.isNotBlank()) {
+                    putExtra(CalendarContract.Events.DESCRIPTION, description.take(600))
+                }
+                putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, startMs)
+                putExtra(CalendarContract.EXTRA_EVENT_END_TIME, startMs + 3_600_000L)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            appContext.startActivity(intent)
+            delay(300)
+            "Opened Calendar composer for \"$cleanTitle\""
+        }
+    }
+
+    override suspend fun openDeepLink(uriString: String): Result<String> {
+        val trimmed = uriString.trim()
+        val parsed = Uri.parse(trimmed)
+        val scheme = parsed.scheme?.lowercase().orEmpty()
+        val allowedSchemes = setOf("https", "http", "geo", "mailto", "sms", "smsto", "tel", "market")
+        if (scheme !in allowedSchemes) {
+            return Result.failure(IllegalArgumentException("Blocked or unsupported URI scheme \"$scheme\". Allowed: $allowedSchemes"))
+        }
+        return runCatching {
+            val action = if (scheme == "mailto" || scheme == "sms" || scheme == "smsto") {
+                Intent.ACTION_SENDTO
+            } else {
+                Intent.ACTION_VIEW
+            }
+            val intent = Intent(action, parsed).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            appContext.startActivity(intent)
+            delay(350)
+            "Opened external app URI ($scheme)"
+        }
+    }
+
+    override suspend fun playMediaSearch(query: String): Result<String> {
+        val clean = query.trim().ifBlank { "music" }
+        return runCatching {
+            val intent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+                putExtra(SearchManager.QUERY, clean)
+                putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            appContext.startActivity(intent)
+            delay(350)
+            "Dispatched media search/play for \"$clean\""
+        }
+    }
+
+    override suspend fun performSystemGlobalAction(mode: String): Result<String> {
+        val svc = DaiAccessibilityService.currentInstance()
+            ?: return Result.failure(IllegalStateException("Accessibility Service is not active."))
+        return FloatingOverlayService.withOverlayPassThrough {
+            svc.performSystemGlobalAction(mode)
+        }
     }
 
     override suspend fun shareContent(text: String): Result<String> {
@@ -485,6 +655,9 @@ class AndroidAgentDriver(
 
     override suspend fun browserScroll(): Result<String> =
         browserAdapter.scrollDown()
+
+    override suspend fun browserNavigateControl(action: String): Result<String> =
+        browserAdapter.navigateControl(action)
 }
 
 class DaiAppContainer(context: Context) {
