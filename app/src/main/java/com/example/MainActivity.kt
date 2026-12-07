@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -113,21 +114,50 @@ import com.example.ui.theme.BodyFontFamily
 import com.example.ui.theme.DaiMotion
 import com.example.ui.theme.DaiTheme
 import com.example.ui.viewmodel.DaiViewModel
+import com.example.update.GitHubAppUpdater
+import com.example.update.UpdateDeepLinkRequest
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 class MainActivity : ComponentActivity() {
+    private val pendingUpdateDeepLink = MutableStateFlow<UpdateDeepLinkRequest?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        captureDeepLink(intent)
         setContent {
             val vm: DaiViewModel = viewModel()
-            DaiAppRoot(vm)
+            val deepLink by pendingUpdateDeepLink.asStateFlow().collectAsStateWithLifecycle()
+            DaiAppRoot(
+                vm = vm,
+                pendingUpdateDeepLink = deepLink,
+                onConsumeUpdateDeepLink = { pendingUpdateDeepLink.value = null }
+            )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        captureDeepLink(intent)
+    }
+
+    private fun captureDeepLink(intent: Intent?) {
+        val raw = intent?.dataString ?: return
+        GitHubAppUpdater.parseUpdateDeepLink(raw)?.let { req ->
+            pendingUpdateDeepLink.value = req
         }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DaiAppRoot(vm: DaiViewModel) {
+fun DaiAppRoot(
+    vm: DaiViewModel,
+    pendingUpdateDeepLink: UpdateDeepLinkRequest? = null,
+    onConsumeUpdateDeepLink: () -> Unit = {}
+) {
     val isPrefsLoaded by vm.isPreferencesLoaded.collectAsStateWithLifecycle()
     val prefs by vm.preferences.collectAsStateWithLifecycle()
     val snackbarMsg by vm.snackbarMessage.collectAsStateWithLifecycle()
@@ -164,6 +194,19 @@ fun DaiAppRoot(vm: DaiViewModel) {
                 navController.navigate(route) {
                     launchSingleTop = true
                 }
+            }
+        }
+
+        LaunchedEffect(isPrefsLoaded, pendingUpdateDeepLink) {
+            if (isPrefsLoaded && pendingUpdateDeepLink != null) {
+                if (!prefs.onboardingCompleted) {
+                    vm.completeOnboarding()
+                }
+                navController.navigate(DaiRoutes.SETTINGS) {
+                    launchSingleTop = true
+                }
+                vm.handleUpdateDeepLink(pendingUpdateDeepLink)
+                onConsumeUpdateDeepLink()
             }
         }
 
@@ -582,10 +625,13 @@ fun DaiAppRoot(vm: DaiViewModel) {
                                         composable(DaiRoutes.SETTINGS) {
                                             val agentState by vm.orchestrator.state.collectAsStateWithLifecycle()
                                             val updateState by vm.updateState.collectAsStateWithLifecycle()
+                                            val permissions by vm.permissions.collectAsStateWithLifecycle()
                                             SettingsScreen(
                                                 preferences = prefs,
                                                 runtimeEngineLabel = agentState.runtimeEngineLabel,
                                                 updateState = updateState,
+                                                notificationGranted = permissions.notificationGranted,
+                                                onRefreshPermissions = { vm.refreshPermissions() },
                                                 onThemeChange = { vm.setThemeMode(it) },
                                                 onSendScreenshotsChange = { vm.setSendScreenshotsToVision(it) },
                                                 onConfirmHighImpactChange = { vm.setConfirmHighImpact(it) },

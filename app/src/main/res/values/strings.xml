@@ -4,6 +4,8 @@
     <string name="accessibility_service_description">D.A.I uses Accessibility to read visible screen structure and perform user-authorized UI actions such as tapping, scrolling, and filling forms. Sensitive fields and high-impact actions require explicit confirmation.</string>
     <string name="foreground_notification_channel_name">D.A.I Agent Execution</string>
     <string name="foreground_notification_channel_desc">Shows live autonomous task status, pause/resume, and emergency stop controls.</string>
+    <string name="update_notification_channel_name">D.A.I App Updates</string>
+    <string name="update_notification_channel_desc">Notifies when a newer signed D.A.I APK release is available on GitHub.</string>
     <string name="error_invalid_url">Please enter a valid http or https endpoint URL.</string>
     <string name="error_empty_instruction">Enter an instruction for D.A.I to plan and execute.</string>
     <string name="error_permission_overlay">Display over other apps permission is required for the floating panel.</string>

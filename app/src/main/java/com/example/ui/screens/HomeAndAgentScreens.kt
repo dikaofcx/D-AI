@@ -351,10 +351,10 @@ fun HomeScreen(
                                 }
                             }
                         }
-                        if (updateState.isDownloading) {
+                        if (updateState.isDownloading || updateState.isInstalling) {
                             Spacer(Modifier.height(8.dp))
                             DAIProgressIndicator(
-                                progress = updateState.downloadProgress / 100f,
+                                progress = if (updateState.isDownloading) updateState.downloadProgress / 100f else null,
                                 reducedMotion = reducedMotion
                             )
                         }
@@ -369,6 +369,7 @@ fun HomeScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             val actionLabel = when {
+                                updateState.isInstalling -> "Installing..."
                                 updateState.isDownloading -> "Downloading ${updateState.downloadProgress}%"
                                 updateState.downloadedApkPath != null -> "Install APK"
                                 else -> "Download & Install"
@@ -377,7 +378,7 @@ fun HomeScreen(
                                 text = actionLabel,
                                 onClick = onDownloadUpdate,
                                 icon = Icons.Rounded.SystemUpdate,
-                                enabled = !updateState.isDownloading,
+                                enabled = !updateState.isDownloading && !updateState.isInstalling,
                                 reducedMotion = reducedMotion,
                                 modifier = Modifier.weight(1f),
                                 testTag = "home_update_install_button"

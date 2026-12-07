@@ -631,5 +631,17 @@ class DaiCoreAndSecurityTest {
         )
         assertTrue(com.example.update.GitHubAppUpdater.compareVersionStrings("v1.0.12", "1.0.9") > 0)
         assertEquals(0, com.example.update.GitHubAppUpdater.compareVersionStrings("1.0.12", "v1.0.12"))
+
+        val deepLinkUri = com.example.update.GitHubAppUpdater.buildUpdateDeepLinkUri("v1.0.12", autoDownload = true)
+        assertEquals("dai://update/install?tag=v1.0.12&autoDownload=true", deepLinkUri)
+        val parsedLink = com.example.update.GitHubAppUpdater.parseUpdateDeepLink(deepLinkUri)
+        assertNotNull(parsedLink)
+        assertEquals("v1.0.12", parsedLink?.tag)
+        assertTrue(parsedLink?.autoDownload == true)
+
+        val openOnlyLink = com.example.update.GitHubAppUpdater.parseUpdateDeepLink("dai://update/install")
+        assertNotNull(openOnlyLink)
+        assertFalse(openOnlyLink?.autoDownload == true)
+        assertEquals(null, com.example.update.GitHubAppUpdater.parseUpdateDeepLink("https://evil.example.com/update"))
     }
 }

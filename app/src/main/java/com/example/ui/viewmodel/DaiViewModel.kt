@@ -21,6 +21,8 @@ import com.example.security.ThemeMode
 import com.example.service.DaiForegroundService
 import com.example.translation.TranslationSegment
 import com.example.update.AppUpdateUiState
+import com.example.update.UpdateCheckerService
+import com.example.update.UpdateDeepLinkRequest
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -148,11 +150,18 @@ class DaiViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val loadedPrefs = prefsStore.preferences.first()
             if (loadedPrefs.autoCheckUpdates) {
-                container.appUpdater.checkForUpdates(
-                    repoSlug = loadedPrefs.githubRepoSlug,
-                    lastInstalledAssetId = loadedPrefs.lastInstalledReleaseAssetId,
-                    silent = true
+                val startedService = UpdateCheckerService.startCheck(
+                    context = getApplication(),
+                    manual = false,
+                    repoSlug = loadedPrefs.githubRepoSlug
                 )
+                if (!startedService) {
+                    container.appUpdater.checkForUpdates(
+                        repoSlug = loadedPrefs.githubRepoSlug,
+                        lastInstalledAssetId = loadedPrefs.lastInstalledReleaseAssetId,
+                        silent = true
+                    )
+                }
             }
         }
     }
@@ -522,14 +531,21 @@ class DaiViewModel(application: Application) : AndroidViewModel(application) {
     fun checkForAppUpdates(silent: Boolean = false) {
         viewModelScope.launch {
             val currentPrefs = prefsStore.preferences.first()
-            val res = container.appUpdater.checkForUpdates(
-                repoSlug = currentPrefs.githubRepoSlug,
-                lastInstalledAssetId = currentPrefs.lastInstalledReleaseAssetId,
-                silent = silent
+            val startedService = UpdateCheckerService.startCheck(
+                context = getApplication(),
+                manual = !silent,
+                repoSlug = currentPrefs.githubRepoSlug
             )
-            if (!silent) {
-                res.onFailure { err ->
-                    showMessage(err.message ?: "Could not check GitHub Releases.")
+            if (!startedService) {
+                val res = container.appUpdater.checkForUpdates(
+                    repoSlug = currentPrefs.githubRepoSlug,
+                    lastInstalledAssetId = currentPrefs.lastInstalledReleaseAssetId,
+                    silent = silent
+                )
+                if (!silent) {
+                    res.onFailure { err ->
+                        showMessage(err.message ?: "Could not check GitHub Releases.")
+                    }
                 }
             }
         }
@@ -551,7 +567,9 @@ class DaiViewModel(application: Application) : AndroidViewModel(application) {
                 release.apkAsset?.id?.takeIf { it > 0L }?.let { assetId ->
                     prefsStore.setLastInstalledReleaseAssetId(assetId)
                 }
-                container.appUpdater.launchInstaller(file.absolutePath)
+                container.appUpdater.installApkViaPackageInstaller(file.absolutePath).onFailure { err ->
+                    showMessage(err.message ?: "Unable to start PackageInstaller session.")
+                }
             }.onFailure { err ->
                 showMessage(err.message ?: "Failed to download release APK.")
             }
@@ -559,8 +577,35 @@ class DaiViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun installDownloadedApk() {
-        container.appUpdater.launchInstaller().onFailure { err ->
-            showMessage(err.message ?: "Unable to launch APK installer.")
+        viewModelScope.launch {
+            container.appUpdater.installApkViaPackageInstaller().onFailure { err ->
+                showMessage(err.message ?: "Unable to start PackageInstaller session.")
+            }
+        }
+    }
+
+    fun handleUpdateDeepLink(request: UpdateDeepLinkRequest) {
+        refreshPermissions()
+        viewModelScope.launch {
+            val currentPrefs = prefsStore.preferences.first()
+            val release = updateState.value.latestRelease
+                ?.takeIf { request.tag == null || it.tagName.equals(request.tag, ignoreCase = true) }
+                ?: container.appUpdater.checkForUpdates(
+                    repoSlug = currentPrefs.githubRepoSlug,
+                    lastInstalledAssetId = currentPrefs.lastInstalledReleaseAssetId,
+                    silent = false
+                ).getOrNull()
+
+            if (request.autoDownload && release != null) {
+                val existingPath = updateState.value.downloadedApkPath
+                if (existingPath != null) {
+                    container.appUpdater.installApkViaPackageInstaller(existingPath).onFailure { err ->
+                        showMessage(err.message ?: "Unable to install downloaded APK.")
+                    }
+                } else {
+                    downloadAndInstallUpdate()
+                }
+            }
         }
     }
 }

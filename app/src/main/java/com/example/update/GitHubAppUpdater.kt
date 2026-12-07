@@ -1,17 +1,20 @@
 package com.example.update
 
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
+import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
-import androidx.core.content.FileProvider
 import com.example.BuildConfig
+import com.example.overlay.FloatingOverlayService
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -48,9 +51,15 @@ enum class ApkSignatureStatus {
     CONFLICTS_WITH_INSTALLED
 }
 
+data class UpdateDeepLinkRequest(
+    val tag: String? = null,
+    val autoDownload: Boolean = false
+)
+
 data class AppUpdateUiState(
     val isChecking: Boolean = false,
     val isDownloading: Boolean = false,
+    val isInstalling: Boolean = false,
     val downloadProgress: Int = 0,
     val latestRelease: GitHubReleaseInfo? = null,
     val isUpdateAvailable: Boolean = false,
@@ -255,20 +264,38 @@ class GitHubAppUpdater(
     }
 
     fun canInstallPackages(): Boolean {
-        return context.packageManager.canRequestPackageInstalls()
+        return runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
     }
 
-    fun launchInstaller(apkPath: String? = _state.value.downloadedApkPath): Result<String> {
-        val path = apkPath ?: return Result.failure(IllegalStateException("No downloaded APK ready to install."))
+    suspend fun installApkViaPackageInstaller(
+        apkPath: String? = _state.value.downloadedApkPath
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val path = apkPath
+            ?: return@withContext Result.failure(IllegalStateException("No downloaded APK ready to install."))
         val file = File(path)
         if (!file.exists()) {
-            _state.update { it.copy(downloadedApkPath = null, error = "Update APK file missing. Download again.") }
-            return Result.failure(IllegalStateException("Update APK file missing."))
+            _state.update {
+                it.copy(
+                    isInstalling = false,
+                    downloadedApkPath = null,
+                    error = "Update APK file missing. Download again."
+                )
+            }
+            return@withContext Result.failure(IllegalStateException("Update APK file missing."))
+        }
+
+        val verification = verifyDownloadedApk(file)
+        if (!verification.validPackage) {
+            file.delete()
+            val errMsg = verification.errorMessage ?: "Downloaded APK failed package verification."
+            _state.update { it.copy(isInstalling = false, downloadedApkPath = null, error = errMsg, statusMessage = errMsg) }
+            return@withContext Result.failure(IllegalStateException(errMsg))
         }
 
         if (!canInstallPackages()) {
             _state.update {
                 it.copy(
+                    isInstalling = false,
                     needsUnknownSourcesPermission = true,
                     statusMessage = "Allow 'Install unknown apps' for D.A.I, then return and tap Install APK."
                 )
@@ -277,24 +304,129 @@ class GitHubAppUpdater(
                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                 Uri.parse("package:${context.packageName}")
             ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(permIntent)
-            return Result.success("Requested unknown app install permission")
+            withContext(Dispatchers.Main) {
+                context.startActivity(permIntent)
+            }
+            return@withContext Result.success("Requested unknown app install permission")
         }
 
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        val installIntent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        // Tear down any active SYSTEM_ALERT_WINDOW floating overlay before starting the PackageInstaller session
+        // so Android's overlay/screen-share security protection does not block installation confirmation.
+        if (FloatingOverlayService.isRunning.value) {
+            withContext(Dispatchers.Main) {
+                FloatingOverlayService.stop(context.applicationContext)
+            }
+            delay(160)
         }
-        context.startActivity(installIntent)
+
         _state.update {
             it.copy(
+                isInstalling = true,
                 needsUnknownSourcesPermission = false,
-                statusMessage = "Opened Android Package Installer for ${file.name}."
+                error = null,
+                statusMessage = "Preparing in-app PackageInstaller session..."
             )
         }
-        return Result.success("Installer launched")
+
+        return@withContext runCatching {
+            val packageInstaller = context.packageManager.packageInstaller
+            // Abandon stale uncommitted sessions created by this app
+            runCatching {
+                packageInstaller.mySessions.forEach { info ->
+                    runCatching { packageInstaller.abandonSession(info.sessionId) }
+                }
+            }
+
+            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+                setAppPackageName(context.packageName)
+                setSize(file.length())
+                setInstallReason(PackageManager.INSTALL_REASON_USER)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+                }
+            }
+
+            val sessionId = packageInstaller.createSession(params)
+            packageInstaller.openSession(sessionId).use { session ->
+                file.inputStream().use { input ->
+                    session.openWrite("dai_update.apk", 0L, file.length()).use { out ->
+                        input.copyTo(out, bufferSize = 32 * 1024)
+                        session.fsync(out)
+                    }
+                }
+                val callbackIntent = Intent(context, UpdateInstallStatusReceiver::class.java).apply {
+                    action = UpdateInstallStatusReceiver.ACTION_INSTALL_STATUS
+                }
+                val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+                val statusPendingIntent = PendingIntent.getBroadcast(
+                    context,
+                    sessionId,
+                    callbackIntent,
+                    pendingFlags
+                )
+                session.commit(statusPendingIntent.intentSender)
+            }
+            _state.update {
+                it.copy(
+                    isInstalling = true,
+                    statusMessage = "Installing ${file.name} via PackageInstaller..."
+                )
+            }
+            "PackageInstaller session committed"
+        }.onFailure { err ->
+            val msg = "PackageInstaller error: ${err.message ?: "Unknown error"}"
+            _state.update {
+                it.copy(
+                    isInstalling = false,
+                    error = msg,
+                    statusMessage = msg
+                )
+            }
+        }
+    }
+
+    fun onInstallerPendingUserAction() {
+        _state.update {
+            it.copy(
+                isInstalling = true,
+                error = null,
+                statusMessage = "Confirm update installation in the Android system dialog."
+            )
+        }
+    }
+
+    fun onInstallSucceeded() {
+        cleanupCachedApks()
+        _state.update {
+            it.copy(
+                isInstalling = false,
+                isDownloading = false,
+                isUpdateAvailable = false,
+                downloadedApkPath = null,
+                error = null,
+                statusMessage = "D.A.I updated successfully!"
+            )
+        }
+    }
+
+    fun onInstallFailed(message: String) {
+        _state.update {
+            it.copy(
+                isInstalling = false,
+                error = message,
+                statusMessage = message
+            )
+        }
+    }
+
+    private fun cleanupCachedApks() {
+        runCatching {
+            val updatesDir = File(context.cacheDir, "updates")
+            updatesDir.listFiles()?.forEach { file ->
+                if (file.isFile && file.name.endsWith(".apk")) file.delete()
+            }
+        }
     }
 
     fun refreshInstallPermissionFlag() {
@@ -399,6 +531,43 @@ class GitHubAppUpdater(
 
     companion object {
         private val REPO_SLUG_REGEX = Regex("""^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$""")
+        const val DEEP_LINK_SCHEME = "dai"
+        const val DEEP_LINK_HOST = "update"
+
+        fun buildUpdateDeepLinkUri(tagName: String? = null, autoDownload: Boolean = false): String {
+            val base = "$DEEP_LINK_SCHEME://$DEEP_LINK_HOST/install"
+            val params = buildList {
+                if (!tagName.isNullOrBlank()) {
+                    add("tag=${java.net.URLEncoder.encode(tagName, "UTF-8")}")
+                }
+                if (autoDownload) {
+                    add("autoDownload=true")
+                }
+            }
+            return if (params.isEmpty()) base else "$base?${params.joinToString("&")}"
+        }
+
+        fun parseUpdateDeepLink(rawUri: String?): UpdateDeepLinkRequest? {
+            if (rawUri.isNullOrBlank()) return null
+            val parsed = runCatching { java.net.URI(rawUri.trim()) }.getOrNull() ?: return null
+            if (!parsed.scheme.equals(DEEP_LINK_SCHEME, ignoreCase = true)) return null
+            if (!parsed.host.equals(DEEP_LINK_HOST, ignoreCase = true)) return null
+            val queryParams = parsed.rawQuery
+                ?.split('&')
+                ?.mapNotNull { pair ->
+                    val idx = pair.indexOf('=')
+                    if (idx <= 0) null
+                    else {
+                        val k = java.net.URLDecoder.decode(pair.substring(0, idx), "UTF-8")
+                        val v = java.net.URLDecoder.decode(pair.substring(idx + 1), "UTF-8")
+                        k to v
+                    }
+                }?.toMap().orEmpty()
+            return UpdateDeepLinkRequest(
+                tag = queryParams["tag"]?.takeIf { it.isNotBlank() },
+                autoDownload = queryParams["autoDownload"].equals("true", ignoreCase = true)
+            )
+        }
 
         fun isValidRepoSlug(slug: String): Boolean = REPO_SLUG_REGEX.matches(slug.trim())
 

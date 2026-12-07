@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -17,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SystemUpdate
@@ -460,6 +465,8 @@ fun SettingsScreen(
     preferences: DaiPreferences,
     runtimeEngineLabel: String,
     updateState: AppUpdateUiState = AppUpdateUiState(),
+    notificationGranted: Boolean = true,
+    onRefreshPermissions: () -> Unit = {},
     onThemeChange: (ThemeMode) -> Unit,
     onSendScreenshotsChange: (Boolean) -> Unit,
     onConfirmHighImpactChange: (Boolean) -> Unit,
@@ -474,6 +481,11 @@ fun SettingsScreen(
 ) {
     var confirmWipe by remember { mutableStateOf(false) }
     var repoDraft by remember(preferences.githubRepoSlug) { mutableStateOf(preferences.githubRepoSlug) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {
+        onRefreshPermissions()
+    }
     if (confirmWipe) {
         DAIModal(
             title = "Wipe Encrypted Credential Vault?",
@@ -606,13 +618,25 @@ fun SettingsScreen(
                         modifier = Modifier.testTag("settings_auto_update_switch")
                     )
                 }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notificationGranted) {
+                    Spacer(Modifier.height(8.dp))
+                    DAIButton(
+                        text = "Allow Update Notifications",
+                        onClick = { notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                        style = DaiButtonStyle.TONAL,
+                        icon = Icons.Rounded.NotificationsActive,
+                        reducedMotion = preferences.reducedMotion,
+                        modifier = Modifier.fillMaxWidth(),
+                        testTag = "settings_update_notification_permission_button"
+                    )
+                }
                 Spacer(Modifier.height(10.dp))
                 Text(
                     text = updateState.error ?: updateState.statusMessage,
                     style = MaterialTheme.typography.bodySmall,
                     color = if (updateState.error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                if (updateState.isChecking || updateState.isDownloading) {
+                if (updateState.isChecking || updateState.isDownloading || updateState.isInstalling) {
                     Spacer(Modifier.height(8.dp))
                     DAIProgressIndicator(
                         progress = if (updateState.isDownloading) updateState.downloadProgress / 100f else null,
@@ -657,7 +681,7 @@ fun SettingsScreen(
                         onClick = onCheckForUpdates,
                         style = DaiButtonStyle.TONAL,
                         icon = Icons.Rounded.Refresh,
-                        enabled = !updateState.isChecking && !updateState.isDownloading,
+                        enabled = !updateState.isChecking && !updateState.isDownloading && !updateState.isInstalling,
                         reducedMotion = preferences.reducedMotion,
                         modifier = Modifier.weight(1f),
                         testTag = "settings_update_check_button"
@@ -666,6 +690,7 @@ fun SettingsScreen(
                     val canTriggerAction = downloadedReady ||
                         (updateState.latestRelease?.apkAsset != null && !updateState.isDownloading)
                     val installButtonText = when {
+                        updateState.isInstalling -> "Installing..."
                         updateState.isDownloading -> "Downloading ${updateState.downloadProgress}%"
                         downloadedReady && updateState.needsUnknownSourcesPermission -> "Grant Install Permission"
                         downloadedReady -> "Install Downloaded APK"
@@ -678,7 +703,7 @@ fun SettingsScreen(
                             if (downloadedReady) onInstallDownloadedApk() else onDownloadAndInstallUpdate()
                         },
                         icon = Icons.Rounded.SystemUpdate,
-                        enabled = canTriggerAction && !updateState.isChecking,
+                        enabled = canTriggerAction && !updateState.isChecking && !updateState.isInstalling,
                         reducedMotion = preferences.reducedMotion,
                         modifier = Modifier.weight(1f),
                         testTag = "settings_update_install_button"
