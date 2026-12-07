@@ -1,10 +1,15 @@
-name: D.A.I CI
+name: D.A.I Release & CI
 
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   rust-core:
@@ -20,16 +25,77 @@ jobs:
         run: |
           cargo install cargo-ndk
           cargo ndk -t armeabi-v7a -t arm64-v8a -o app/src/main/jniLibs build --release --manifest-path core/Cargo.toml
+      - name: Upload native Rust jniLibs
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-jnilibs
+          path: app/src/main/jniLibs
 
   android-build-test:
     needs: rust-core
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: rust-jnilibs
+          path: app/src/main/jniLibs
       - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
-      - uses: android-actions/setup-android@v3
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+      - name: Make Gradle wrapper executable
+        run: chmod +x gradlew
       - name: Run Android unit and Robolectric tests
-        run: gradle :app:testDebugUnitTest :app:assembleDebug
+        run: ./gradlew :app:testDebugUnitTest --no-configuration-cache
+      - name: Prepare release signing keystore
+        if: github.event_name != 'pull_request'
+        env:
+          SECRET_KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          SECRET_STORE_PW: ${{ secrets.STORE_PASSWORD }}
+          SECRET_KEY_PW: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          KEYSTORE_FILE="${{ github.workspace }}/my-upload-key.jks"
+          if [ -n "$SECRET_KEYSTORE_B64" ] && [ -n "$SECRET_STORE_PW" ] && [ -n "$SECRET_KEY_PW" ]; then
+            echo "$SECRET_KEYSTORE_B64" | base64 --decode > "$KEYSTORE_FILE"
+            echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=$SECRET_STORE_PW" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$SECRET_KEY_PW" >> "$GITHUB_ENV"
+          else
+            FALLBACK_PW="dai-ci-release-keystore"
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_FILE" \
+              -storepass "$FALLBACK_PW" \
+              -alias upload \
+              -keypass "$FALLBACK_PW" \
+              -keyalg RSA -keysize 2048 -validity 3650 \
+              -dname "CN=D.A.I CI Release, OU=Android, O=DAI, L=Jakarta, S=ID, C=ID"
+            echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=$FALLBACK_PW" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$FALLBACK_PW" >> "$GITHUB_ENV"
+          fi
+      - name: Build R8-minified Release APK
+        if: github.event_name != 'pull_request'
+        run: |
+          ./gradlew :app:assembleRelease --no-configuration-cache
+          rm -f "${{ github.workspace }}/my-upload-key.jks"
+      - name: Upload Release APK workflow artifact
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dai-release-apk
+          path: app/build/outputs/apk/release/*.apk
+      - name: Publish Release APK to GitHub Releases
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'latest-release' }}
+          name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'D.A.I Latest Release APK' }}
+          generate_release_notes: true
+          make_latest: true
+          files: |
+            app/build/outputs/apk/release/*.apk
