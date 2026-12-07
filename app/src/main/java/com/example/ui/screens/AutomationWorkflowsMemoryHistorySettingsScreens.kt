@@ -1,0 +1,501 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import com.example.data.local.ExecutionEventEntity
+import com.example.data.local.MemoryEntity
+import com.example.data.local.TaskHistoryEntity
+import com.example.data.local.WorkflowEntity
+import com.example.permissions.DevicePermissionsState
+import com.example.security.DaiPreferences
+import com.example.security.ThemeMode
+import com.example.ui.components.DAIBottomSheet
+import com.example.ui.components.DAIButton
+import com.example.ui.components.DAICard
+import com.example.ui.components.DAIModal
+import com.example.ui.components.DAITaskCard
+import com.example.ui.components.DAITextField
+import com.example.ui.components.DaiButtonStyle
+import com.example.ui.theme.DaiEmerald
+import kotlin.math.roundToInt
+
+@Composable
+fun AutomationScreen(
+    permissions: DevicePermissionsState,
+    overlayRunning: Boolean,
+    onToggleOverlay: () -> Unit,
+    onOpenOverlaySettings: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
+    onRequestCaptureConsent: () -> Unit,
+    onStopCapture: () -> Unit,
+    onEmergencyStop: () -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Text("Automation & Overlay", style = MaterialTheme.typography.headlineMedium)
+            Text(
+                "Manage Android system permissions, floating orb panel, and emergency stop.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        item {
+            DAICard(modifier = Modifier.fillMaxWidth()) {
+                Text("Floating Assistant Overlay", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    if (overlayRunning) "Floating orb is active on screen with edge-snap and compact/expanded modes."
+                    else "Launch the draggable floating panel to control D.A.I from any app.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DAIButton(
+                        text = if (overlayRunning) "Stop Overlay" else "Launch Overlay",
+                        onClick = onToggleOverlay,
+                        icon = Icons.Rounded.Layers,
+                        modifier = Modifier.weight(1f),
+                        testTag = "automation_toggle_overlay_button"
+                    )
+                    DAIButton(
+                        text = "Emergency Stop",
+                        onClick = onEmergencyStop,
+                        style = DaiButtonStyle.DESTRUCTIVE,
+                        testTag = "automation_emergency_stop"
+                    )
+                }
+            }
+        }
+
+        item {
+            PermissionStatusCard(
+                title = "Display Over Other Apps",
+                granted = permissions.overlayGranted,
+                detail = "Required for WindowManager floating orb & panel.",
+                actionLabel = "Open Overlay Settings",
+                onAction = onOpenOverlaySettings
+            )
+        }
+        item {
+            PermissionStatusCard(
+                title = "Accessibility Service",
+                granted = permissions.accessibilityEnabled,
+                detail = "Required to inspect UI node trees and execute authorized taps, scrolls, or text inputs.",
+                actionLabel = "Open Accessibility Settings",
+                onAction = onOpenAccessibilitySettings
+            )
+        }
+        item {
+            PermissionStatusCard(
+                title = "MediaProjection Screen Capture",
+                granted = permissions.captureConsented,
+                detail = "System-consented screen frame capture for visual analysis & OCR. Stops immediately on revoke or stop.",
+                actionLabel = if (permissions.captureConsented) "Stop Projection" else "Request Capture Consent",
+                onAction = if (permissions.captureConsented) onStopCapture else onRequestCaptureConsent
+            )
+        }
+    }
+}
+
+@Composable
+private fun PermissionStatusCard(
+    title: String,
+    granted: Boolean,
+    detail: String,
+    actionLabel: String,
+    onAction: () -> Unit
+) {
+    DAICard(modifier = Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+            Text(
+                if (granted) "GRANTED" else "REQUIRED",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (granted) DaiEmerald else MaterialTheme.colorScheme.error
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(8.dp))
+        DAIButton(text = actionLabel, onClick = onAction, style = DaiButtonStyle.TONAL, modifier = Modifier.fillMaxWidth())
+    }
+}
+
+@Composable
+fun WorkflowsScreen(
+    workflows: List<WorkflowEntity>,
+    onRunWorkflow: (WorkflowEntity) -> Unit,
+    onSaveWorkflow: (String, String, String, String) -> Unit,
+    onDeleteWorkflow: (String) -> Unit
+) {
+    var showCreate by remember { mutableStateOf(false) }
+
+    if (showCreate) {
+        var name by remember { mutableStateOf("") }
+        var desc by remember { mutableStateOf("") }
+        var steps by remember { mutableStateOf("OBSERVE_SCREEN,SUMMARIZE_CONTEXT") }
+        var perms by remember { mutableStateOf("ACCESSIBILITY") }
+
+        DAIBottomSheet(title = "New Reusable Workflow", onDismiss = { showCreate = false }) {
+            DAITextField(value = name, onValueChange = { name = it }, label = "Workflow Name", testTag = "workflow_name_input")
+            Spacer(Modifier.height(8.dp))
+            DAITextField(value = desc, onValueChange = { desc = it }, label = "Description", singleLine = false)
+            Spacer(Modifier.height(8.dp))
+            DAITextField(value = steps, onValueChange = { steps = it }, label = "Steps (comma-separated)")
+            Spacer(Modifier.height(8.dp))
+            DAITextField(value = perms, onValueChange = { perms = it }, label = "Required Permissions (ACCESSIBILITY, OVERLAY, CAPTURE)")
+            Spacer(Modifier.height(12.dp))
+            DAIButton(
+                text = "Save Workflow",
+                onClick = {
+                    onSaveWorkflow(name, desc, steps, perms)
+                    showCreate = false
+                },
+                modifier = Modifier.fillMaxWidth(),
+                testTag = "workflow_save_button"
+            )
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Workflows", style = MaterialTheme.typography.headlineMedium)
+                    Text("Validated reusable task sequences.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                DAIButton(text = "New", onClick = { showCreate = true }, icon = Icons.Rounded.Add, testTag = "new_workflow_button")
+            }
+        }
+
+        if (workflows.isEmpty()) {
+            item {
+                DAICard(modifier = Modifier.fillMaxWidth()) {
+                    Text("No workflows saved", style = MaterialTheme.typography.titleSmall)
+                }
+            }
+        } else {
+            items(workflows, key = { it.id }) { wf ->
+                DAICard(modifier = Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(wf.name, style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "Requires: ${wf.requiredPermissionsCsv.ifBlank { "None" }} • v${wf.version}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(onClick = { onDeleteWorkflow(wf.id) }) {
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete workflow")
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(wf.description, style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(10.dp))
+                    DAIButton(
+                        text = "Validate & Run",
+                        onClick = { onRunWorkflow(wf) },
+                        icon = Icons.Rounded.PlayArrow,
+                        modifier = Modifier.fillMaxWidth(),
+                        testTag = "run_workflow_${wf.id}"
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun MemoryScreen(
+    entries: List<MemoryEntity>,
+    searchQuery: String,
+    retentionDays: Int,
+    onSearchChange: (String) -> Unit,
+    onAddMemory: (String, String, String) -> Unit,
+    onDeleteMemory: (String) -> Unit,
+    onPruneRetention: () -> Unit,
+    onClearAll: () -> Unit
+) {
+    var showAdd by remember { mutableStateOf(false) }
+
+    if (showAdd) {
+        var title by remember { mutableStateOf("") }
+        var content by remember { mutableStateOf("") }
+        DAIBottomSheet(title = "Add Approved Memory", onDismiss = { showAdd = false }) {
+            DAITextField(value = title, onValueChange = { title = it }, label = "Title")
+            Spacer(Modifier.height(8.dp))
+            DAITextField(value = content, onValueChange = { content = it }, label = "Content", singleLine = false, maxLines = 4)
+            Spacer(Modifier.height(12.dp))
+            DAIButton(
+                text = "Save Memory",
+                onClick = {
+                    onAddMemory("USER_PREFERENCE", title, content)
+                    showAdd = false
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Memory", style = MaterialTheme.typography.headlineMedium)
+                    Text("Retention policy: $retentionDays days. Screenshots are never saved.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                DAIButton(text = "Add", onClick = { showAdd = true }, icon = Icons.Rounded.Add, testTag = "add_memory_button")
+            }
+        }
+
+        item {
+            DAITextField(
+                value = searchQuery,
+                onValueChange = onSearchChange,
+                label = "Search memory entries",
+                testTag = "memory_search_input"
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                DAIButton(text = "Prune Expired", onClick = onPruneRetention, style = DaiButtonStyle.TONAL, modifier = Modifier.weight(1f))
+                DAIButton(text = "Clear All", onClick = onClearAll, style = DaiButtonStyle.OUTLINE, modifier = Modifier.weight(1f))
+            }
+        }
+
+        if (entries.isEmpty()) {
+            item {
+                DAICard(modifier = Modifier.fillMaxWidth()) {
+                    Text("Memory is empty", style = MaterialTheme.typography.titleSmall)
+                    Text("Approved preferences and verified task summaries appear here.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        } else {
+            items(entries, key = { it.id }) { mem ->
+                DAICard(modifier = Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(mem.title, style = MaterialTheme.typography.titleSmall)
+                            Text(mem.category, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        }
+                        IconButton(onClick = { onDeleteMemory(mem.id) }) {
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete memory entry")
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(mem.content, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun HistoryScreen(
+    history: List<TaskHistoryEntity>,
+    events: List<ExecutionEventEntity>,
+    onDeleteHistory: (String) -> Unit,
+    onClearHistory: () -> Unit,
+    onRerun: (String) -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Execution History", style = MaterialTheme.typography.headlineMedium)
+                    Text("All secrets are automatically redacted from logs.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (history.isNotEmpty()) {
+                    DAIButton(text = "Clear", onClick = onClearHistory, style = DaiButtonStyle.OUTLINE)
+                }
+            }
+        }
+
+        if (history.isEmpty()) {
+            item {
+                DAICard(modifier = Modifier.fillMaxWidth()) {
+                    Text("No execution history yet", style = MaterialTheme.typography.titleSmall)
+                }
+            }
+        } else {
+            items(history, key = { it.id }) { item ->
+                DAITaskCard(
+                    item = item,
+                    onDelete = { onDeleteHistory(item.id) },
+                    onRerun = { onRerun(item.instruction) }
+                )
+            }
+        }
+
+        if (events.isNotEmpty()) {
+            item { Text("Recent Bridge & Event Audit", style = MaterialTheme.typography.titleMedium) }
+            items(events.take(20), key = { it.id }) { ev ->
+                Text(
+                    "[${ev.eventType}] ${ev.detail}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SettingsScreen(
+    preferences: DaiPreferences,
+    runtimeEngineLabel: String,
+    onThemeChange: (ThemeMode) -> Unit,
+    onSendScreenshotsChange: (Boolean) -> Unit,
+    onConfirmHighImpactChange: (Boolean) -> Unit,
+    onReducedMotionChange: (Boolean) -> Unit,
+    onRetentionDaysChange: (Int) -> Unit,
+    onWipeVault: () -> Unit
+) {
+    var confirmWipe by remember { mutableStateOf(false) }
+    if (confirmWipe) {
+        DAIModal(
+            title = "Wipe Encrypted Credential Vault?",
+            body = "This deletes all Keystore-encrypted API keys from this device.",
+            confirmLabel = "Wipe Keys",
+            dismissLabel = "Cancel",
+            onConfirm = {
+                onWipeVault()
+                confirmWipe = false
+            },
+            onDismiss = { confirmWipe = false },
+            isDestructive = true
+        )
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Text("Settings", style = MaterialTheme.typography.headlineMedium)
+            Text("D.A.I — Dika Artificial Intelligence", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+
+        item {
+            DAICard(modifier = Modifier.fillMaxWidth()) {
+                Text("Appearance", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(8.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ThemeMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = preferences.themeMode == mode,
+                            onClick = { onThemeChange(mode) },
+                            label = { Text(mode.name) }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Reduced Motion", modifier = Modifier.weight(1f))
+                    Switch(checked = preferences.reducedMotion, onCheckedChange = onReducedMotionChange)
+                }
+            }
+        }
+
+        item {
+            DAICard(modifier = Modifier.fillMaxWidth()) {
+                Text("Security & Screen Privacy", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Send Screenshots to Vision Models", style = MaterialTheme.typography.bodyMedium)
+                        Text("When off, only extracted text/accessibility metadata is sent.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(
+                        checked = preferences.sendScreenshotsToVisionModels,
+                        onCheckedChange = onSendScreenshotsChange,
+                        modifier = Modifier.testTag("settings_vision_screenshots_switch")
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("High-Impact Confirmation Gate", style = MaterialTheme.typography.bodyMedium)
+                        Text("Require approval before messaging, purchases, or account edits.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(checked = preferences.confirmHighImpactActions, onCheckedChange = onConfirmHighImpactChange)
+                }
+                Spacer(Modifier.height(10.dp))
+                Text("Memory Retention: ${preferences.memoryRetentionDays} days", style = MaterialTheme.typography.bodyMedium)
+                Slider(
+                    value = preferences.memoryRetentionDays.toFloat(),
+                    onValueChange = { onRetentionDaysChange(it.roundToInt()) },
+                    valueRange = 1f..90f
+                )
+            }
+        }
+
+        item {
+            DAICard(modifier = Modifier.fillMaxWidth()) {
+                Text("Bridge & Diagnostics", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(4.dp))
+                Text("Core Bridge: $runtimeEngineLabel", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.height(10.dp))
+                DAIButton(
+                    text = "Wipe Encrypted API Key Vault",
+                    onClick = { confirmWipe = true },
+                    style = DaiButtonStyle.DESTRUCTIVE,
+                    modifier = Modifier.fillMaxWidth(),
+                    testTag = "settings_wipe_vault_button"
+                )
+            }
+        }
+    }
+}

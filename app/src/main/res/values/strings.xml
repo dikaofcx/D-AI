@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">D.A.I</string>
+    <string name="app_full_name">D.A.I — Dika Artificial Intelligence</string>
+    <string name="accessibility_service_description">D.A.I uses Accessibility to read visible screen structure and perform user-authorized UI actions such as tapping, scrolling, and filling forms. Sensitive fields and high-impact actions require explicit confirmation.</string>
+    <string name="foreground_notification_channel_name">D.A.I Agent Execution</string>
+    <string name="foreground_notification_channel_desc">Shows live autonomous task status, pause/resume, and emergency stop controls.</string>
+    <string name="error_invalid_url">Please enter a valid http or https endpoint URL.</string>
+    <string name="error_empty_instruction">Enter an instruction for D.A.I to plan and execute.</string>
+    <string name="error_permission_overlay">Display over other apps permission is required for the floating panel.</string>
+    <string name="error_permission_accessibility">Accessibility Service must be enabled to observe UI structure and run screen actions.</string>
+    <string name="error_permission_capture">Screen capture consent is required for visual screen observation and OCR.</string>
+</resources>

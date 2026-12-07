@@ -1,0 +1,6 @@
+{
+  "name": "D.A.I",
+  "description": "Dika Artificial Intelligence — Autonomous Android AI assistant with floating overlay, screen vision, OCR, multi-provider routing, browser automation, live translation, memory, and reusable workflows.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

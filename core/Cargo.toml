@@ -1,20 +1,15 @@
 [package]
 name = "dai_core"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
-description = "D.A.I agent core: planning, validation, execution coordination, providers, workflows, memory."
-license = "MIT"
+license = "Apache-2.0"
+description = "D.A.I — Dika Artificial Intelligence autonomous Android agent core"
 
 [lib]
-name = "dai_core"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-thiserror = "1.0"
-uuid = { version = "1.10", features = ["v4"] }
+thiserror = "2.0"
 jni = "0.21"
-
-[dev-dependencies]
-serde_json = "1.0"
