@@ -57,11 +57,23 @@ class DaiViewModel(application: Application) : AndroidViewModel(application) {
     val browserAdapter = container.browserAdapter
     val orchestrator = container.orchestrator
 
-    val preferences: StateFlow<DaiPreferences> = prefsStore.preferences.stateIn(
-        viewModelScope,
-        SharingStarted.WhileSubscribed(5000),
-        DaiPreferences()
-    )
+    private val _isPreferencesLoaded = MutableStateFlow(false)
+    val isPreferencesLoaded: StateFlow<Boolean> = _isPreferencesLoaded.asStateFlow()
+
+    val preferences: StateFlow<DaiPreferences> = prefsStore.preferences
+        .let { flow ->
+            kotlinx.coroutines.flow.flow {
+                flow.collect {
+                    _isPreferencesLoaded.value = true
+                    emit(it)
+                }
+            }
+        }
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000),
+            DaiPreferences()
+        )
 
     val providers: StateFlow<List<ProviderEntity>> = repository.providers.stateIn(
         viewModelScope,
@@ -407,7 +419,8 @@ class DaiViewModel(application: Application) : AndroidViewModel(application) {
             showMessage("Workflow blocked: missing permission(s) ${missing.joinToString(", ")}")
             return
         }
-        submitCommand("Execute workflow '${workflow.name}': ${workflow.description}")
+        DaiForegroundService.start(getApplication(), captureManager.isProjectionActive.value)
+        orchestrator.startWorkflow(workflow)
     }
 
     fun deleteWorkflow(id: String) {

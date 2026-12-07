@@ -47,6 +47,50 @@ pub fn build_initial_plan(instruction: &str) -> Vec<PlanStep> {
             risk: ActionRisk::Low,
             status: StepStatus::Pending,
         });
+    } else if lower.contains("tap ") || lower.contains("click ") || lower.contains("klik ") {
+        steps.push(PlanStep {
+            step_id: "step_2".to_string(),
+            title: "Tap target element via Accessibility".to_string(),
+            tool: ToolKind::AccessibilityTap,
+            target: instruction.to_string(),
+            parameters_json: "{}".to_string(),
+            expected_outcome: "Target element tapped and UI state updated".to_string(),
+            risk: classify_instruction_risk(&lower),
+            status: StepStatus::Pending,
+        });
+    } else if lower.contains("scroll") || lower.contains("gulir") {
+        steps.push(PlanStep {
+            step_id: "step_2".to_string(),
+            title: "Scroll active window".to_string(),
+            tool: ToolKind::AccessibilityScroll,
+            target: "forward".to_string(),
+            parameters_json: "{}".to_string(),
+            expected_outcome: "Scrollable container advanced".to_string(),
+            risk: ActionRisk::Low,
+            status: StepStatus::Pending,
+        });
+    } else if lower == "back" || lower.contains("go back") || lower.contains("kembali") {
+        steps.push(PlanStep {
+            step_id: "step_2".to_string(),
+            title: "Navigate back via Accessibility".to_string(),
+            tool: ToolKind::AccessibilityBack,
+            target: "system_back".to_string(),
+            parameters_json: "{}".to_string(),
+            expected_outcome: "Navigated to previous screen".to_string(),
+            risk: ActionRisk::Low,
+            status: StepStatus::Pending,
+        });
+    } else if lower.contains("remember ") || lower.contains("save memory") || lower.contains("ingat ") || lower.contains("catat ") {
+        steps.push(PlanStep {
+            step_id: "step_2".to_string(),
+            title: "Save note to Memory".to_string(),
+            tool: ToolKind::SaveMemory,
+            target: instruction.to_string(),
+            parameters_json: "{}".to_string(),
+            expected_outcome: "Entry saved to approved Memory".to_string(),
+            risk: ActionRisk::Low,
+            status: StepStatus::Pending,
+        });
     } else {
         steps.push(PlanStep {
             step_id: "step_2".to_string(),

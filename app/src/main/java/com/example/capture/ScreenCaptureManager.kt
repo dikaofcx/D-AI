@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -26,8 +27,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 
 class ScreenCaptureManager(private val context: Context) {
@@ -76,69 +79,94 @@ class ScreenCaptureManager(private val context: Context) {
         _isProjectionActive.value = false
     }
 
+    private val isLowRamDevice: Boolean by lazy {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+        am?.isLowRamDevice == true
+    }
+
     @SuppressLint("WrongConstant")
     suspend fun captureSingleFrame(): Bitmap? = withContext(Dispatchers.IO) {
         val projection = mediaProjection ?: return@withContext null
         val dm = context.resources.displayMetrics
-        val width = dm.widthPixels.coerceAtLeast(720)
-        val height = dm.heightPixels.coerceAtLeast(1280)
+        val rawW = dm.widthPixels.coerceAtLeast(720)
+        val rawH = dm.heightPixels.coerceAtLeast(1280)
+        // Downsample capture virtual display on low-RAM devices to stay fast & crash-free
+        val scale = if (isLowRamDevice && rawW > 720) 720f / rawW.toFloat() else 1f
+        val width = (rawW * scale).toInt().coerceAtLeast(480)
+        val height = (rawH * scale).toInt().coerceAtLeast(800)
         val density = dm.densityDpi
 
         var imageReader: ImageReader? = null
         var virtualDisplay: VirtualDisplay? = null
 
-        return@withContext suspendCancellableCoroutine { cont ->
-            try {
-                imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
-                virtualDisplay = projection.createVirtualDisplay(
-                    "DAI_Capture",
-                    width,
-                    height,
-                    density,
-                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                    imageReader?.surface,
-                    null,
-                    Handler(Looper.getMainLooper())
-                )
+        return@withContext withTimeoutOrNull(3000L) {
+            suspendCancellableCoroutine<Bitmap?> { cont ->
+                val handled = AtomicBoolean(false)
+                try {
+                    val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+                    imageReader = reader
+                    virtualDisplay = projection.createVirtualDisplay(
+                        "DAI_Capture",
+                        width,
+                        height,
+                        density,
+                        DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                        reader.surface,
+                        null,
+                        Handler(Looper.getMainLooper())
+                    )
 
-                imageReader?.setOnImageAvailableListener({ reader ->
-                    val image = runCatching { reader.acquireLatestImage() }.getOrNull()
-                    if (image != null) {
-                        val plane = image.planes[0]
-                        val buffer = plane.buffer
-                        val pixelStride = plane.pixelStride
-                        val rowStride = plane.rowStride
-                        val rowPadding = rowStride - pixelStride * width
-                        val bitmap = Bitmap.createBitmap(
-                            width + rowPadding / pixelStride,
-                            height,
-                            Bitmap.Config.ARGB_8888
-                        )
-                        bitmap.copyPixelsFromBuffer(buffer)
-                        image.close()
-                        val cropped = Bitmap.createBitmap(bitmap, 0, 0, width, height)
-                        if (cropped !== bitmap) bitmap.recycle()
+                    reader.setOnImageAvailableListener({ r ->
+                        if (!handled.compareAndSet(false, true)) return@setOnImageAvailableListener
+                        val image = runCatching { r.acquireLatestImage() }.getOrNull()
+                        if (image != null) {
+                            var rowBitmap: Bitmap? = null
+                            val cropped = try {
+                                val plane = image.planes[0]
+                                val buffer = plane.buffer
+                                val pixelStride = plane.pixelStride
+                                val rowStride = plane.rowStride
+                                val rowPadding = rowStride - pixelStride * width
+                                rowBitmap = Bitmap.createBitmap(
+                                    width + rowPadding / pixelStride,
+                                    height,
+                                    Bitmap.Config.ARGB_8888
+                                )
+                                rowBitmap.copyPixelsFromBuffer(buffer)
+                                Bitmap.createBitmap(rowBitmap, 0, 0, width, height)
+                            } finally {
+                                image.close()
+                                if (rowBitmap != null && !rowBitmap.isRecycled) {
+                                    // Recycle intermediate padded bitmap only if distinct
+                                }
+                            }
+                            if (rowBitmap != null && cropped !== rowBitmap && !rowBitmap.isRecycled) {
+                                rowBitmap.recycle()
+                            }
 
+                            runCatching {
+                                virtualDisplay?.release()
+                                r.close()
+                            }
+                            if (cont.isActive) cont.resume(cropped)
+                        } else {
+                            handled.set(false)
+                        }
+                    }, Handler(Looper.getMainLooper()))
+
+                    cont.invokeOnCancellation {
                         runCatching {
                             virtualDisplay?.release()
-                            reader.close()
+                            imageReader?.close()
                         }
-                        if (cont.isActive) cont.resume(cropped)
                     }
-                }, Handler(Looper.getMainLooper()))
-
-                cont.invokeOnCancellation {
+                } catch (_: Throwable) {
                     runCatching {
                         virtualDisplay?.release()
                         imageReader?.close()
                     }
+                    if (cont.isActive) cont.resume(null)
                 }
-            } catch (_: Throwable) {
-                runCatching {
-                    virtualDisplay?.release()
-                    imageReader?.close()
-                }
-                if (cont.isActive) cont.resume(null)
             }
         }
     }
@@ -146,6 +174,7 @@ class ScreenCaptureManager(private val context: Context) {
     suspend fun runOcrOnUri(uri: Uri, includeBase64: Boolean): ScreenObservation = withContext(Dispatchers.IO) {
         val image = InputImage.fromFilePath(context, uri)
         val result = recognizeInputImage(image)
+        val encoded = if (includeBase64) decodeAndEncodeUriJpeg(uri) else null
         val obs = ScreenObservation(
             observationId = "ocr_${UUID.randomUUID().toString().take(8)}",
             timestamp = System.currentTimeMillis(),
@@ -155,16 +184,33 @@ class ScreenCaptureManager(private val context: Context) {
             visibleItems = result.first,
             ocrFullText = result.second,
             captureLimitations = if (result.second.isBlank()) listOf("No readable text detected in selected image.") else emptyList(),
-            screenshotBase64 = if (includeBase64) {
-                runCatching {
-                    context.contentResolver.openInputStream(uri)?.use { stream ->
-                        Base64.encodeToString(stream.readBytes(), Base64.NO_WRAP)
-                    }
-                }.getOrNull()
-            } else null
+            screenshotBase64 = encoded
         )
         _lastOcrObservation.value = obs
         obs
+    }
+
+    private fun decodeAndEncodeUriJpeg(uri: Uri): String? {
+        return runCatching {
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, boundsOpts)
+            }
+            val maxDim = if (isLowRamDevice) 960 else 1440
+            var sampleSize = 1
+            while (boundsOpts.outWidth / sampleSize > maxDim || boundsOpts.outHeight / sampleSize > maxDim) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            val bmp = context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, decodeOpts)
+            } ?: return null
+            try {
+                encodeBitmapJpeg(bmp)
+            } finally {
+                if (!bmp.isRecycled) bmp.recycle()
+            }
+        }.getOrNull()
     }
 
     suspend fun runOcrOnBitmap(bitmap: Bitmap, includeBase64: Boolean, sourceTag: String = "MEDIA_PROJECTION_OCR"): ScreenObservation =
@@ -212,15 +258,20 @@ class ScreenCaptureManager(private val context: Context) {
     }
 
     private fun encodeBitmapJpeg(bitmap: Bitmap): String {
-        val scaled = if (bitmap.width > 1080) {
-            val ratio = 1080f / bitmap.width
-            Bitmap.createScaledBitmap(bitmap, 1080, (bitmap.height * ratio).toInt().coerceAtLeast(1), true)
+        val targetMaxW = if (isLowRamDevice) 720 else 1080
+        val quality = if (isLowRamDevice) 64 else 72
+        val scaled = if (bitmap.width > targetMaxW) {
+            val ratio = targetMaxW.toFloat() / bitmap.width
+            Bitmap.createScaledBitmap(bitmap, targetMaxW, (bitmap.height * ratio).toInt().coerceAtLeast(1), true)
         } else {
             bitmap
         }
-        val out = ByteArrayOutputStream()
-        scaled.compress(Bitmap.CompressFormat.JPEG, 72, out)
-        if (scaled !== bitmap) scaled.recycle()
-        return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        return try {
+            val out = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+            Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        } finally {
+            if (scaled !== bitmap && !scaled.isRecycled) scaled.recycle()
+        }
     }
 }

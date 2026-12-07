@@ -5,6 +5,7 @@ import com.example.data.local.TranslationCacheEntity
 import com.example.data.repository.DaiRepository
 import com.example.providers.MultiProviderClient
 import com.example.providers.ProviderRouter
+import org.json.JSONArray
 import java.security.MessageDigest
 
 data class TranslationSegment(
@@ -106,6 +107,49 @@ class TranslationEngine(
 
         val (provider, model) = route
         val apiKey = repository.getDecryptedApiKey(provider.secretRef)
+        val providerLabel = "${provider.displayName} (${model.displayName})"
+
+        val translatedBatch: List<String>? = if (uncached.size > 1) {
+            val inputJson = JSONArray(uncached).toString()
+            val batchCompletion = providerClient.complete(
+                provider = provider,
+                apiKey = apiKey,
+                modelName = model.modelName,
+                systemPrompt = "You are a precise live screen translator. Translate each string in the JSON array to $targetLang in the exact same order. Return ONLY a JSON array of translated strings.",
+                userPrompt = inputJson
+            )
+            if (batchCompletion.success) {
+                parseJsonStringArray(batchCompletion.text, expectedSize = uncached.size)
+            } else null
+        } else null
+
+        if (translatedBatch != null) {
+            uncached.forEachIndexed { idx, segment ->
+                val detected = if (sourceLangPreference == "Auto") detectLanguage(segment) else sourceLangPreference
+                val translated = translatedBatch[idx]
+                val key = cacheKey(segment, targetLang)
+                repository.cacheTranslation(
+                    TranslationCacheEntity(
+                        cacheKey = key,
+                        sourceText = segment,
+                        detectedSourceLang = detected,
+                        targetLang = targetLang,
+                        translatedText = translated,
+                        providerName = providerLabel
+                    )
+                )
+                results += TranslationSegment(
+                    id = key.take(10),
+                    originalText = segment,
+                    detectedSourceLang = detected,
+                    targetLang = targetLang,
+                    translatedText = translated,
+                    fromCache = false,
+                    providerName = providerLabel
+                )
+            }
+            return Result.success(results)
+        }
 
         for (segment in uncached) {
             val detected = if (sourceLangPreference == "Auto") detectLanguage(segment) else sourceLangPreference
@@ -127,7 +171,7 @@ class TranslationEngine(
                     detectedSourceLang = detected,
                     targetLang = targetLang,
                     translatedText = completion.text,
-                    providerName = "${provider.displayName} (${model.displayName})"
+                    providerName = providerLabel
                 )
             )
             results += TranslationSegment(
@@ -137,11 +181,23 @@ class TranslationEngine(
                 targetLang = targetLang,
                 translatedText = completion.text,
                 fromCache = false,
-                providerName = "${provider.displayName} (${model.displayName})"
+                providerName = providerLabel
             )
         }
 
         return Result.success(results)
+    }
+
+    private fun parseJsonStringArray(raw: String, expectedSize: Int): List<String>? {
+        return runCatching {
+            val start = raw.indexOf('[')
+            val end = raw.lastIndexOf(']')
+            if (start < 0 || end <= start) return null
+            val arr = JSONArray(raw.substring(start, end + 1))
+            if (arr.length() != expectedSize) return null
+            (0 until arr.length()).map { arr.optString(it, "").trim() }
+                .takeIf { list -> list.all { it.isNotEmpty() } }
+        }.getOrNull()
     }
 
     private fun cacheKey(text: String, targetLang: String): String {

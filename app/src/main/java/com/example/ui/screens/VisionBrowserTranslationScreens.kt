@@ -2,13 +2,20 @@ package com.example.ui.screens
 
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
+import android.os.Build
+import android.view.ViewGroup
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -20,9 +27,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
@@ -32,14 +41,14 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Translate
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -54,22 +63,29 @@ import com.example.browser.InternalWebViewBrowserAdapter
 import com.example.data.local.TranslationCacheEntity
 import com.example.ui.components.DAIButton
 import com.example.ui.components.DAICard
+import com.example.ui.components.DAIFloatingPillChip
 import com.example.ui.components.DAIProgressIndicator
 import com.example.ui.components.DAITextField
 import com.example.ui.components.DaiButtonStyle
+import com.example.ui.components.LocalDockBottomPadding
 import com.example.ui.theme.DaiEmerald
+import com.example.ui.theme.DaiMotion
 import com.example.ui.viewmodel.TranslationUiState
 import com.example.ui.viewmodel.VisionScreenState
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalLayoutApi::class)
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun BrowserScreen(
     browserState: BrowserUiState,
     browserAdapter: InternalWebViewBrowserAdapter,
-    onSummarizePage: (String) -> Unit
+    onSummarizePage: (String) -> Unit,
+    reducedMotion: Boolean = false
 ) {
     var urlInput by remember(browserState.currentUrl) { mutableStateOf(browserState.currentUrl) }
+    var webViewGeneration by remember { mutableIntStateOf(0) }
+    var rendererCrashNotice by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -81,6 +97,10 @@ fun BrowserScreen(
                     value = urlInput,
                     onValueChange = { urlInput = it },
                     label = "URL",
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                    keyboardActions = KeyboardActions(
+                        onGo = { scope.launch { browserAdapter.openUrl(urlInput) } }
+                    ),
                     modifier = Modifier.weight(1f),
                     testTag = "browser_url_input"
                 )
@@ -91,92 +111,204 @@ fun BrowserScreen(
                 )
             }
             Spacer(Modifier.height(6.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { browserAdapter.goBack() }, enabled = browserState.canGoBack) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { browserAdapter.goBack() }, enabled = browserState.canGoBack) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                    }
+                    IconButton(onClick = { browserAdapter.goForward() }, enabled = browserState.canGoForward) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = "Forward")
+                    }
+                    IconButton(onClick = { browserAdapter.reload() }) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Reload")
+                    }
+                    IconButton(onClick = { browserAdapter.clearSession() }) {
+                        Icon(Icons.Rounded.DeleteSweep, contentDescription = "Clear browser session")
+                    }
                 }
-                IconButton(onClick = { browserAdapter.goForward() }, enabled = browserState.canGoForward) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = "Forward")
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    DAIButton(
+                        text = "Extract",
+                        onClick = { scope.launch { browserAdapter.extractPageText() } },
+                        style = DaiButtonStyle.TONAL,
+                        testTag = "browser_extract_button"
+                    )
+                    DAIButton(
+                        text = "Summarize",
+                        onClick = {
+                            scope.launch {
+                                browserAdapter.extractPageText()
+                                onSummarizePage("Extract and summarize ${browserState.currentUrl} in D.A.I Browser")
+                            }
+                        },
+                        icon = Icons.Rounded.AutoAwesome,
+                        testTag = "browser_summarize_button"
+                    )
                 }
-                IconButton(onClick = { browserAdapter.reload() }) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "Reload")
-                }
-                IconButton(onClick = { browserAdapter.clearSession() }) {
-                    Icon(Icons.Rounded.DeleteSweep, contentDescription = "Clear browser session")
-                }
-                Spacer(Modifier.weight(1f))
-                DAIButton(
-                    text = "Extract",
-                    onClick = { scope.launch { browserAdapter.extractPageText() } },
-                    style = DaiButtonStyle.TONAL,
-                    testTag = "browser_extract_button"
-                )
-                Spacer(Modifier.width(6.dp))
-                DAIButton(
-                    text = "Summarize",
-                    onClick = { onSummarizePage("Extract and summarize ${browserState.currentUrl} in D.A.I Browser") },
-                    icon = Icons.Rounded.AutoAwesome,
-                    testTag = "browser_summarize_button"
-                )
             }
-            if (browserState.isLoading) {
-                DAIProgressIndicator(progress = browserState.progress / 100f)
+            AnimatedVisibility(
+                visible = browserState.isLoading,
+                enter = fadeIn(DaiMotion.floatSpec(DaiMotion.PANEL_EXIT_DAMPING, DaiMotion.STATE_STIFFNESS, reducedMotion)),
+                exit = fadeOut(DaiMotion.floatSpec(DaiMotion.PANEL_EXIT_DAMPING, DaiMotion.PANEL_EXIT_STIFFNESS, reducedMotion))
+            ) {
+                Column {
+                    Spacer(Modifier.height(4.dp))
+                    DAIProgressIndicator(
+                        progress = browserState.progress / 100f,
+                        reducedMotion = reducedMotion
+                    )
+                }
             }
         }
 
-        AndroidView(
-            factory = { ctx ->
-                WebView(ctx).apply {
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
-                    settings.allowFileAccess = false
-                    settings.allowContentAccess = false
-                    webViewClient = object : WebViewClient() {
-                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                            val scheme = request?.url?.scheme.orEmpty()
-                            return scheme != "http" && scheme != "https"
-                        }
-
-                        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                            browserAdapter.onPageProgress(url, view?.title, 15, view?.canGoBack() == true, view?.canGoForward() == true)
-                        }
-
-                        override fun onPageFinished(view: WebView?, url: String?) {
-                            browserAdapter.onPageProgress(url, view?.title, 100, view?.canGoBack() == true, view?.canGoForward() == true)
-                        }
-                    }
-                    webChromeClient = object : WebChromeClient() {
-                        override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                            browserAdapter.onPageProgress(view?.url, view?.title, newProgress, view?.canGoBack() == true, view?.canGoForward() == true)
-                        }
-                    }
-                    browserAdapter.attachWebView(this)
-                    loadUrl(browserState.currentUrl)
-                }
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-        )
-
-        DisposableEffect(Unit) {
-            onDispose { /* WebView detaches when view leaves composition */ }
-        }
-
-        if (browserState.extractedText.isNotBlank()) {
+        if (rendererCrashNotice != null) {
             DAICard(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(12.dp)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                borderColor = MaterialTheme.colorScheme.error
+            ) {
+                Text(
+                    "WebView Renderer Recovered",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    rendererCrashNotice.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(8.dp))
+                DAIButton(
+                    text = "Reload Browser View",
+                    onClick = {
+                        rendererCrashNotice = null
+                        webViewGeneration++
+                    },
+                    icon = Icons.Rounded.Refresh,
+                    style = DaiButtonStyle.TONAL,
+                    testTag = "browser_reload_renderer_button"
+                )
+            }
+        } else {
+            key(webViewGeneration) {
+                val destroySafely = remember {
+                    { wv: WebView ->
+                        if (wv.tag != "dai_webview_destroyed") {
+                            wv.tag = "dai_webview_destroyed"
+                            browserAdapter.detachWebView(wv)
+                            runCatching { wv.onPause() }
+                            runCatching { wv.stopLoading() }
+                            runCatching { wv.webChromeClient = null }
+                            (wv.parent as? ViewGroup)?.removeView(wv)
+                            runCatching { wv.destroy() }
+                        }
+                    }
+                }
+                AndroidView(
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            settings.allowFileAccess = false
+                            settings.allowContentAccess = false
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
+                            }
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                    val scheme = request?.url?.scheme.orEmpty()
+                                    return scheme != "http" && scheme != "https"
+                                }
+
+                                override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                    browserAdapter.onPageProgress(url, view?.title, 15, view?.canGoBack() == true, view?.canGoForward() == true)
+                                }
+
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    browserAdapter.onPageProgress(url, view?.title, 100, view?.canGoBack() == true, view?.canGoForward() == true)
+                                }
+
+                                override fun onReceivedError(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                    error: WebResourceError?
+                                ) {
+                                    if (request?.isForMainFrame == true) {
+                                        browserAdapter.onPageError(error?.description?.toString())
+                                    }
+                                }
+
+                                override fun onRenderProcessGone(
+                                    view: WebView?,
+                                    detail: RenderProcessGoneDetail?
+                                ): Boolean {
+                                    val crashed = detail?.didCrash() == true
+                                    view?.let { wv -> destroySafely(wv) }
+                                    if (webViewGeneration == 0) {
+                                        // Auto-recover once cleanly without tearing down the app
+                                        webViewGeneration++
+                                    } else {
+                                        rendererCrashNotice = if (crashed) {
+                                            "Chromium renderer stopped unexpectedly. Tap Reload Browser View or use Extract for headless fetch."
+                                        } else {
+                                            "System reclaimed WebView renderer memory. Tap Reload Browser View to resume."
+                                        }
+                                    }
+                                    return true
+                                }
+                            }
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                    browserAdapter.onPageProgress(view?.url, view?.title, newProgress, view?.canGoBack() == true, view?.canGoForward() == true)
+                                }
+                            }
+                            browserAdapter.attachWebView(this)
+                            if (browserAdapter.isSafeWebUrl(browserState.currentUrl)) {
+                                loadUrl(browserState.currentUrl)
+                            }
+                        }
+                    },
+                    onRelease = { wv ->
+                        destroySafely(wv)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = browserState.extractedText.isNotBlank(),
+            enter = DaiMotion.springRevealEnter(reducedMotion = reducedMotion),
+            exit = DaiMotion.springRevealExit(reducedMotion = reducedMotion)
+        ) {
+            DAICard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                reducedMotion = reducedMotion
             ) {
                 Text("Extracted Page Content (${browserState.extractedText.length} chars)", style = MaterialTheme.typography.labelMedium, color = DaiEmerald)
                 Spacer(Modifier.height(4.dp))
                 Text(browserState.extractedText.take(360), style = MaterialTheme.typography.bodySmall, maxLines = 4)
             }
         }
+        Spacer(Modifier.height((LocalDockBottomPadding.current - 16.dp).coerceAtLeast(0.dp)))
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ScreenVisionScreen(
     visionState: VisionScreenState,
@@ -187,7 +319,8 @@ fun ScreenVisionScreen(
     onRequestCaptureConsent: () -> Unit,
     onStopCapture: () -> Unit,
     onPickPhotoForOcr: (android.net.Uri) -> Unit,
-    onAnalyzeWithAi: () -> Unit
+    onAnalyzeWithAi: () -> Unit,
+    reducedMotion: Boolean = false
 ) {
     val photoPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
@@ -197,7 +330,7 @@ fun ScreenVisionScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = LocalDockBottomPadding.current),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
@@ -220,7 +353,11 @@ fun ScreenVisionScreen(
                     style = MaterialTheme.typography.bodySmall
                 )
                 Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     DAIButton(
                         text = "Observe Now",
                         onClick = onObserveScreen,
@@ -250,14 +387,28 @@ fun ScreenVisionScreen(
             }
         }
 
-        if (visionState.isScanning) {
-            item { DAIProgressIndicator(progress = null) }
+        item(key = "vision_scanning_bar") {
+            AnimatedVisibility(
+                visible = visionState.isScanning,
+                enter = fadeIn(DaiMotion.floatSpec(DaiMotion.PANEL_EXIT_DAMPING, DaiMotion.STATE_STIFFNESS, reducedMotion)),
+                exit = fadeOut(DaiMotion.floatSpec(DaiMotion.PANEL_EXIT_DAMPING, DaiMotion.PANEL_EXIT_STIFFNESS, reducedMotion))
+            ) {
+                DAIProgressIndicator(progress = null, reducedMotion = reducedMotion)
+            }
         }
 
-        if (!visionState.error.isNullOrBlank()) {
-            item {
-                DAICard(modifier = Modifier.fillMaxWidth(), borderColor = MaterialTheme.colorScheme.error) {
-                    Text(visionState.error, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+        item(key = "vision_error_card") {
+            AnimatedVisibility(
+                visible = !visionState.error.isNullOrBlank(),
+                enter = DaiMotion.springRevealEnter(reducedMotion = reducedMotion),
+                exit = DaiMotion.springRevealExit(reducedMotion = reducedMotion)
+            ) {
+                DAICard(
+                    modifier = Modifier.fillMaxWidth(),
+                    borderColor = MaterialTheme.colorScheme.error,
+                    reducedMotion = reducedMotion
+                ) {
+                    Text(visionState.error.orEmpty(), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
                 }
             }
         }
@@ -278,15 +429,23 @@ fun ScreenVisionScreen(
         } else {
             item {
                 DAICard(modifier = Modifier.fillMaxWidth()) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Observation ${obs.observationId}", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                        DAIButton(
-                            text = "Analyze with AI",
-                            onClick = onAnalyzeWithAi,
-                            icon = Icons.Rounded.AutoAwesome,
-                            testTag = "vision_analyze_ai_button"
-                        )
-                    }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        "Observation ${obs.observationId}",
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.weight(1f).align(Alignment.CenterVertically)
+                    )
+                    DAIButton(
+                        text = "Analyze with AI",
+                        onClick = onAnalyzeWithAi,
+                        icon = Icons.Rounded.AutoAwesome,
+                        testTag = "vision_analyze_ai_button"
+                    )
+                }
                     Spacer(Modifier.height(6.dp))
                     Text(
                         "Sources: ${obs.sourceTypes.joinToString(", ")} • Items: ${obs.visibleItems.size}",
@@ -309,9 +468,17 @@ fun ScreenVisionScreen(
                 }
             }
 
-            if (visionState.aiAnalysis.isNotBlank()) {
-                item {
-                    DAICard(modifier = Modifier.fillMaxWidth(), borderColor = DaiEmerald.copy(alpha = 0.5f)) {
+            item(key = "vision_ai_analysis_card") {
+                AnimatedVisibility(
+                    visible = visionState.aiAnalysis.isNotBlank(),
+                    enter = DaiMotion.springRevealEnter(reducedMotion = reducedMotion),
+                    exit = DaiMotion.springRevealExit(reducedMotion = reducedMotion)
+                ) {
+                    DAICard(
+                        modifier = Modifier.fillMaxWidth(),
+                        borderColor = DaiEmerald.copy(alpha = 0.5f),
+                        reducedMotion = reducedMotion
+                    ) {
                         Text("Grounded AI Analysis", style = MaterialTheme.typography.titleSmall, color = DaiEmerald)
                         Spacer(Modifier.height(6.dp))
                         Text(visionState.aiAnalysis, style = MaterialTheme.typography.bodyMedium)
@@ -319,7 +486,10 @@ fun ScreenVisionScreen(
                 }
             }
 
-            items(obs.visibleItems.take(25)) { node ->
+            items(
+                items = obs.visibleItems.take(25),
+                key = { node -> "${node.source}_${node.left}_${node.top}_${System.identityHashCode(node)}" }
+            ) { node ->
                 DAICard(modifier = Modifier.fillMaxWidth()) {
                     Text(
                         node.text.ifBlank { node.contentDescription.ifBlank { "(Unlabeled element)" } },
@@ -347,13 +517,14 @@ fun TranslationScreen(
     onLanguagesChange: (String, String) -> Unit,
     onTranslateInput: () -> Unit,
     onTranslateObservedScreen: () -> Unit,
-    onClearCache: () -> Unit
+    onClearCache: () -> Unit,
+    reducedMotion: Boolean = false
 ) {
     val targetOptions = listOf("Indonesian", "English", "Japanese", "Korean", "Spanish", "Arabic")
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = LocalDockBottomPadding.current),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
@@ -366,15 +537,20 @@ fun TranslationScreen(
         }
 
         item {
-            DAICard(modifier = Modifier.fillMaxWidth()) {
+            DAICard(modifier = Modifier.fillMaxWidth(), reducedMotion = reducedMotion) {
                 Text("Target Language (Source: $sourceLang)", style = MaterialTheme.typography.labelMedium)
-                Spacer(Modifier.height(6.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Spacer(Modifier.height(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     targetOptions.forEach { lang ->
-                        FilterChip(
+                        DAIFloatingPillChip(
+                            label = lang,
                             selected = targetLang == lang,
                             onClick = { onLanguagesChange("Auto", lang) },
-                            label = { Text(lang) }
+                            reducedMotion = reducedMotion,
+                            testTag = "lang_pill_$lang"
                         )
                     }
                 }
@@ -389,7 +565,11 @@ fun TranslationScreen(
                     testTag = "translation_input"
                 )
                 Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     DAIButton(
                         text = "Translate Text",
                         onClick = onTranslateInput,
@@ -410,14 +590,28 @@ fun TranslationScreen(
             }
         }
 
-        if (translationState.isTranslating) {
-            item { DAIProgressIndicator(progress = null) }
+        item(key = "translation_loading_bar") {
+            AnimatedVisibility(
+                visible = translationState.isTranslating,
+                enter = fadeIn(DaiMotion.floatSpec(DaiMotion.PANEL_EXIT_DAMPING, DaiMotion.STATE_STIFFNESS, reducedMotion)),
+                exit = fadeOut(DaiMotion.floatSpec(DaiMotion.PANEL_EXIT_DAMPING, DaiMotion.PANEL_EXIT_STIFFNESS, reducedMotion))
+            ) {
+                DAIProgressIndicator(progress = null, reducedMotion = reducedMotion)
+            }
         }
 
-        if (!translationState.error.isNullOrBlank()) {
-            item {
-                DAICard(modifier = Modifier.fillMaxWidth(), borderColor = MaterialTheme.colorScheme.error) {
-                    Text(translationState.error, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+        item(key = "translation_error_card") {
+            AnimatedVisibility(
+                visible = !translationState.error.isNullOrBlank(),
+                enter = DaiMotion.springRevealEnter(reducedMotion = reducedMotion),
+                exit = DaiMotion.springRevealExit(reducedMotion = reducedMotion)
+            ) {
+                DAICard(
+                    modifier = Modifier.fillMaxWidth(),
+                    borderColor = MaterialTheme.colorScheme.error,
+                    reducedMotion = reducedMotion
+                ) {
+                    Text(translationState.error.orEmpty(), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
                 }
             }
         }

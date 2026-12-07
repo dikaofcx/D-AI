@@ -18,7 +18,6 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -44,13 +43,16 @@ import com.example.security.ThemeMode
 import com.example.ui.components.DAIBottomSheet
 import com.example.ui.components.DAIButton
 import com.example.ui.components.DAICard
+import com.example.ui.components.DAIFloatingPillChip
 import com.example.ui.components.DAIModal
 import com.example.ui.components.DAITaskCard
 import com.example.ui.components.DAITextField
 import com.example.ui.components.DaiButtonStyle
+import com.example.ui.components.LocalDockBottomPadding
 import com.example.ui.theme.DaiEmerald
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AutomationScreen(
     permissions: DevicePermissionsState,
@@ -64,7 +66,7 @@ fun AutomationScreen(
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = LocalDockBottomPadding.current),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
@@ -87,7 +89,11 @@ fun AutomationScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     DAIButton(
                         text = if (overlayRunning) "Stop Overlay" else "Launch Overlay",
                         onClick = onToggleOverlay,
@@ -99,6 +105,7 @@ fun AutomationScreen(
                         text = "Emergency Stop",
                         onClick = onEmergencyStop,
                         style = DaiButtonStyle.DESTRUCTIVE,
+                        modifier = Modifier.weight(1f),
                         testTag = "automation_emergency_stop"
                     )
                 }
@@ -197,11 +204,14 @@ fun WorkflowsScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = LocalDockBottomPadding.current),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Workflows", style = MaterialTheme.typography.headlineMedium)
                     Text("Validated reusable task sequences.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -248,6 +258,7 @@ fun WorkflowsScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MemoryScreen(
     entries: List<MemoryEntity>,
@@ -282,11 +293,14 @@ fun MemoryScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = LocalDockBottomPadding.current),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Memory", style = MaterialTheme.typography.headlineMedium)
                     Text("Retention policy: $retentionDays days. Screenshots are never saved.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -303,7 +317,11 @@ fun MemoryScreen(
                 testTag = "memory_search_input"
             )
             Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 DAIButton(text = "Prune Expired", onClick = onPruneRetention, style = DaiButtonStyle.TONAL, modifier = Modifier.weight(1f))
                 DAIButton(text = "Clear All", onClick = onClearAll, style = DaiButtonStyle.OUTLINE, modifier = Modifier.weight(1f))
             }
@@ -346,11 +364,14 @@ fun HistoryScreen(
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = LocalDockBottomPadding.current),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Execution History", style = MaterialTheme.typography.headlineMedium)
                     Text("All secrets are automatically redacted from logs.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -420,7 +441,7 @@ fun SettingsScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = LocalDockBottomPadding.current),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
@@ -429,21 +450,26 @@ fun SettingsScreen(
         }
 
         item {
-            DAICard(modifier = Modifier.fillMaxWidth()) {
+            DAICard(modifier = Modifier.fillMaxWidth(), reducedMotion = preferences.reducedMotion) {
                 Text("Appearance", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(8.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     ThemeMode.entries.forEach { mode ->
-                        FilterChip(
+                        DAIFloatingPillChip(
+                            label = mode.name,
                             selected = preferences.themeMode == mode,
                             onClick = { onThemeChange(mode) },
-                            label = { Text(mode.name) }
+                            reducedMotion = preferences.reducedMotion,
+                            testTag = "theme_pill_${mode.name}"
                         )
                     }
                 }
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Reduced Motion", modifier = Modifier.weight(1f))
+                    Text("Reduced Motion", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                     Switch(checked = preferences.reducedMotion, onCheckedChange = onReducedMotionChange)
                 }
             }

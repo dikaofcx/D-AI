@@ -32,16 +32,35 @@ enum class BridgeErrorCode {
 enum class ToolKind(val label: String) {
     OBSERVE_SCREEN("Observe Screen"),
     ACCESSIBILITY_TAP("Tap UI Element"),
+    FIND_AND_TAP("Find & Tap Element"),
+    ACCESSIBILITY_DOUBLE_TAP("Double Tap Element"),
+    ACCESSIBILITY_LONG_PRESS("Long Press Element"),
+    ACCESSIBILITY_DRAG("Drag & Drop Element"),
     ACCESSIBILITY_SCROLL("Scroll View"),
+    ACCESSIBILITY_SWIPE("Swipe Gesture"),
     ACCESSIBILITY_INPUT("Fill Text Field"),
+    ACCESSIBILITY_PRESS_ENTER("Press Enter / Submit"),
+    ACCESSIBILITY_CLEAR_TEXT("Clear Input Field"),
     ACCESSIBILITY_BACK("Navigate Back"),
+    ACCESSIBILITY_HOME("Go Home"),
+    ACCESSIBILITY_RECENTS("Open Recent Apps"),
+    OPEN_NOTIFICATIONS("Open Notifications / Quick Settings"),
+    CLIPBOARD_ACTION("Read or Copy Clipboard"),
+    DEVICE_VOLUME_MEDIA("Control Volume & Media"),
+    OPEN_SYSTEM_SETTINGS("Open Android Settings"),
+    OPEN_APP("Launch App"),
+    LIST_INSTALLED_APPS("Discover Installed Apps"),
+    SYSTEM_SHARE("Share Content"),
+    OPEN_DIALER("Open Phone Dialer"),
     BROWSER_OPEN("Open URL"),
     BROWSER_EXTRACT("Extract Page Content"),
     BROWSER_CLICK("Click Web Element"),
     BROWSER_FILL("Fill Web Form"),
     TRANSLATE_SCREEN("Translate Visible Text"),
     SUMMARIZE_CONTEXT("Analyze & Synthesize"),
+    SEARCH_MEMORY("Recall Saved Memory"),
     SAVE_MEMORY("Save to Memory"),
+    WAIT_DELAY("Wait for UI Load"),
     COMPLETE_TASK("Complete Task")
 }
 
@@ -140,6 +159,45 @@ data class ScreenObservation(
             sb.appendLine("Screenshot attached: yes")
         }
         return sb.toString()
+    }
+
+    fun uiFingerprint(): String {
+        val visibleLabels = visibleItems
+            .asSequence()
+            .filter { !it.isPassword }
+            .map { it.text.ifBlank { it.contentDescription }.trim() }
+            .filter { it.isNotBlank() }
+            .take(24)
+            .joinToString("|")
+        val ocrSample = ocrFullText.trim().take(240)
+        return listOf(packageName, windowTitle, visibleItems.size.toString(), visibleLabels, ocrSample)
+            .joinToString("::")
+            .hashCode()
+            .toString()
+    }
+
+    fun diffSummaryFrom(previous: ScreenObservation?): String {
+        if (previous == null) return "[Screen state initialized: pkg=${packageName.ifBlank { "unknown" }}]"
+        val changed = previous.uiFingerprint() != uiFingerprint()
+        if (!changed) {
+            return "[Screen changed: false | pkg=${packageName.ifBlank { "unknown" }}]"
+        }
+        val prevLabels = previous.visibleItems
+            .asSequence()
+            .filter { !it.isPassword }
+            .map { it.text.ifBlank { it.contentDescription }.trim() }
+            .filter { it.isNotBlank() }
+            .toSet()
+        val newlyVisible = visibleItems
+            .asSequence()
+            .filter { !it.isPassword }
+            .map { it.text.ifBlank { it.contentDescription }.trim() }
+            .filter { it.isNotBlank() && it !in prevLabels }
+            .distinct()
+            .take(5)
+            .joinToString(", ")
+        val deltaPart = if (newlyVisible.isNotBlank()) " | new: $newlyVisible" else ""
+        return "[Screen changed: true | pkg=${packageName.ifBlank { "unknown" }}$deltaPart]"
     }
 }
 
@@ -246,10 +304,42 @@ class ProtocolAgentCoreBridge : AgentCoreBridge {
         }
     }
 
-    override fun buildInitialPlan(instruction: String): List<PlanStep> {
+    fun isActionGoal(instruction: String): Boolean {
         val lower = instruction.lowercase()
-        val steps = mutableListOf<PlanStep>()
+        val actionMarkers = listOf(
+            "http://", "https://", "open ", "buka ", "launch ", "tap ", "click ", "klik ",
+            "double tap", "double click", "long press", "hold ", "drag ", "seret ",
+            "find and tap", "find and click", "scroll", "gulir", "swipe", "geser",
+            "type ", "input ", "ketik ", "press enter", "clear input", "clear field",
+            "go back", "go home", "recent apps", "quick settings", "notifications",
+            "copy ", "salin ", "clipboard", "share ", "bagikan ", "dial ", "telepon ",
+            "volume", "mute", "unmute", "play music", "pause music", "settings", "pengaturan",
+            "remember ", "catat ", "recall ", "translate", "terjemah", "search ", "cari ",
+            "list apps", "installed apps"
+        )
+        return actionMarkers.any { lower.contains(it) }
+    }
 
+    private fun splitActionClauses(instruction: String): List<String> {
+        val primaryClauses = instruction.split(
+            Regex("""\s+(?:and\s+then|then|lalu|kemudian)\s+|;\s*""", RegexOption.IGNORE_CASE)
+        ).map { it.trim() }.filter { it.isNotBlank() }
+
+        val actionVerbLookahead = """(?:open\s+app|buka\s+app|launch|open|buka|find\s+and\s+tap|find\s+and\s+click|cari\s+dan\s+klik|scroll\s+to|scroll\s+and\s+tap|scroll|gulir|swipe|geser|double\s+tap|double\s+click|long\s+press|long\s+click|drag|seret|tap|click|klik|type|input|ketik|press\s+enter|hit\s+enter|submit|clear\s+input|clear\s+field|clear\s+text|hapus\s+input|wait|tunggu|go\s+back|back|go\s+home|home|open\s+recent|recent\s+apps|recents|quick\s+settings|notifications|copy|salin|read\s+clipboard|share|bagikan|dial|telepon|translate|terjemah|remember|save\s+memory|ingat|catat|recall|search\s+memory|cari\s+memori|search|cari|volume|mute|unmute|play\s+music|pause\s+music|next\s+track|previous\s+track|list\s+apps|installed\s+apps)\b"""
+        val secondarySplitRegex = Regex(
+            """(?:,\s*|(?<!\b(?:find|scroll|cari|gulir))\s+(?:and|dan)\s+)(?=$actionVerbLookahead)""",
+            RegexOption.IGNORE_CASE
+        )
+
+        return primaryClauses.flatMap { segment ->
+            segment.split(secondarySplitRegex).map { it.trim() }.filter { it.isNotBlank() }
+        }
+    }
+
+    override fun buildInitialPlan(instruction: String): List<PlanStep> {
+        val clauses = splitActionClauses(instruction)
+
+        val steps = mutableListOf<PlanStep>()
         steps += PlanStep(
             stepId = "step_1",
             title = "Observe active screen and UI context",
@@ -258,40 +348,255 @@ class ProtocolAgentCoreBridge : AgentCoreBridge {
             expectedOutcome = "Structured observation captured with visible text or bounds"
         )
 
+        val effectiveClauses = if (clauses.isEmpty()) listOf(instruction) else clauses.take(8)
+        effectiveClauses.forEach { clause ->
+            steps += buildSingleClauseSteps(clause)
+        }
+
+        return steps.take(12).mapIndexed { idx, step ->
+            step.copy(stepId = "step_${idx + 1}")
+        }
+    }
+
+    private fun buildSingleClauseSteps(instruction: String): List<PlanStep> {
+        val lower = instruction.lowercase().trim()
+        val steps = mutableListOf<PlanStep>()
+        val inAppSearchMatch = Regex(
+            """^(?:search|cari)\s+(.+?)\s+(?:in|on|di)\s+(.+)$""",
+            RegexOption.IGNORE_CASE
+        ).find(instruction.trim())
+
         when {
+            lower.contains("list apps") || lower.contains("installed apps") ||
+                lower.contains("what apps") || lower.contains("daftar aplikasi") -> {
+                val filter = instruction
+                    .replace(Regex("""^(list|show|check|find)?\s*(installed\s+)?(apps|applications|aplikasi)\s*(matching|like|for)?\s*""", RegexOption.IGNORE_CASE), "")
+                    .trim()
+                    .ifBlank { "all" }
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Discover installed apps ($filter)",
+                    tool = ToolKind.LIST_INSTALLED_APPS,
+                    target = filter,
+                    expectedOutcome = "Installed launcher apps enumerated"
+                )
+            }
+            inAppSearchMatch != null &&
+                !inAppSearchMatch.groupValues[2].trim().equals("memory", ignoreCase = true) &&
+                !inAppSearchMatch.groupValues[2].trim().equals("memori", ignoreCase = true) &&
+                !inAppSearchMatch.groupValues[2].contains("http", ignoreCase = true) -> {
+                val query = inAppSearchMatch.groupValues[1].trim()
+                val appName = inAppSearchMatch.groupValues[2].trim()
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Launch \"$appName\"",
+                    tool = ToolKind.OPEN_APP,
+                    target = appName,
+                    expectedOutcome = "$appName launched to foreground"
+                )
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Wait 800ms for $appName UI",
+                    tool = ToolKind.WAIT_DELAY,
+                    target = "800",
+                    expectedOutcome = "App UI settled"
+                )
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Find and tap Search in $appName",
+                    tool = ToolKind.FIND_AND_TAP,
+                    target = "Search",
+                    expectedOutcome = "Search input opened"
+                )
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Enter search query \"$query\"",
+                    tool = ToolKind.ACCESSIBILITY_INPUT,
+                    target = "search",
+                    parametersJson = moshi.adapter(Map::class.java).toJson(mapOf("text" to query)),
+                    expectedOutcome = "Query typed into search field"
+                )
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Submit search query",
+                    tool = ToolKind.ACCESSIBILITY_PRESS_ENTER,
+                    target = "active_field",
+                    expectedOutcome = "Search results triggered"
+                )
+            }
+            lower.startsWith("find and tap ") || lower.startsWith("find and click ") ||
+                lower.startsWith("cari dan klik ") || lower.startsWith("scroll and tap ") ||
+                lower.startsWith("scroll and click ") || lower.startsWith("scroll to ") ||
+                lower.startsWith("gulir ke ") -> {
+                val targetLabel = instruction
+                    .replace(Regex("""^(find\s+and\s+tap|find\s+and\s+click|cari\s+dan\s+klik|scroll\s+and\s+tap|scroll\s+and\s+click|scroll\s+to|gulir\s+ke)\s+""", RegexOption.IGNORE_CASE), "")
+                    .trim()
+                    .ifBlank { instruction }
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Find & tap \"$targetLabel\"",
+                    tool = ToolKind.FIND_AND_TAP,
+                    target = targetLabel,
+                    expectedOutcome = "Target located (scrolling if needed) and tapped",
+                    risk = classifyRisk(instruction)
+                )
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Re-observe screen after finding target",
+                    tool = ToolKind.OBSERVE_SCREEN,
+                    target = "active_window",
+                    expectedOutcome = "Updated screen state captured"
+                )
+            }
             lower.contains("translate") || lower.contains("terjemah") -> {
                 steps += PlanStep(
-                    stepId = "step_2",
+                    stepId = "step_x",
                     title = "Translate extracted visible text",
                     tool = ToolKind.TRANSLATE_SCREEN,
                     target = "visible_text",
                     expectedOutcome = "Translated segments rendered and cached"
                 )
             }
-            lower.contains("http://") || lower.contains("https://") ||
-                lower.contains("browser") || lower.contains("search") ||
-                lower.contains("cari") || lower.contains("web") -> {
+            lower.contains("http://") || lower.contains("https://") -> {
                 steps += PlanStep(
-                    stepId = "step_2",
+                    stepId = "step_x",
                     title = "Open or navigate target web page",
                     tool = ToolKind.BROWSER_OPEN,
                     target = extractUrlOrSearch(instruction),
                     expectedOutcome = "Target page loaded in D.A.I Browser"
                 )
                 steps += PlanStep(
-                    stepId = "step_3",
+                    stepId = "step_x",
                     title = "Extract page content and verify outcome",
                     tool = ToolKind.BROWSER_EXTRACT,
                     target = "document_body",
                     expectedOutcome = "Page content extracted and summarized"
                 )
                 steps += PlanStep(
-                    stepId = "step_4",
+                    stepId = "step_x",
                     title = "Synthesize grounded task summary",
                     tool = ToolKind.SUMMARIZE_CONTEXT,
                     target = "browser_observation",
                     expectedOutcome = "Verified response ready for user",
                     risk = classifyRisk(instruction)
+                )
+            }
+            lower.startsWith("wait ") || lower.startsWith("tunggu ") -> {
+                val ms = lower.filter { it.isDigit() }.ifBlank { "1000" }
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Wait ${ms}ms for UI settle",
+                    tool = ToolKind.WAIT_DELAY,
+                    target = ms,
+                    expectedOutcome = "UI refreshed after wait"
+                )
+            }
+            lower.contains("clear input") || lower.contains("clear field") ||
+                lower.contains("clear text") || lower.contains("hapus input") -> {
+                val targetLabel = instruction
+                    .replace(Regex("""^(clear input|clear field|clear text|hapus input)\s*""", RegexOption.IGNORE_CASE), "")
+                    .trim()
+                    .ifBlank { "input" }
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Clear input field ($targetLabel)",
+                    tool = ToolKind.ACCESSIBILITY_CLEAR_TEXT,
+                    target = targetLabel,
+                    expectedOutcome = "Editable field cleared"
+                )
+            }
+            lower == "enter" || lower.contains("press enter") || lower.contains("hit enter") ||
+                lower.contains("tekan enter") || lower == "submit" -> {
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Press Enter / Submit active field",
+                    tool = ToolKind.ACCESSIBILITY_PRESS_ENTER,
+                    target = "active_field",
+                    expectedOutcome = "IME Enter or submit button triggered"
+                )
+            }
+            lower.contains("type ") || lower.contains("input ") || lower.contains("ketik ") -> {
+                val rawBody = instruction
+                    .replace(Regex("""^(type|input|ketik)\s+""", RegexOption.IGNORE_CASE), "")
+                    .trim()
+                val textVal = rawBody.substringBefore(" into ", rawBody).substringBefore(" di ").trim()
+                val fieldTarget = when {
+                    rawBody.contains(" into ", ignoreCase = true) -> rawBody.substringAfter(" into ").trim()
+                    rawBody.contains(" di ", ignoreCase = true) -> rawBody.substringAfter(" di ").trim()
+                    else -> ""
+                }
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Enter text into ${fieldTarget.ifBlank { "active field" }}",
+                    tool = ToolKind.ACCESSIBILITY_INPUT,
+                    target = fieldTarget.ifBlank { "input" },
+                    parametersJson = moshi.adapter(Map::class.java).toJson(mapOf("text" to textVal)),
+                    expectedOutcome = "Text entered cleanly into non-password field",
+                    risk = classifyRisk(instruction)
+                )
+            }
+            lower.contains("double tap ") || lower.contains("double click ") ||
+                lower.contains("ketuk 2x ") || lower.contains("klik 2x ") -> {
+                val targetLabel = instruction
+                    .replace(Regex("""^(double tap|double click|ketuk 2x|klik 2x)\s+""", RegexOption.IGNORE_CASE), "")
+                    .trim()
+                    .ifBlank { instruction }
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Double-tap \"$targetLabel\"",
+                    tool = ToolKind.ACCESSIBILITY_DOUBLE_TAP,
+                    target = targetLabel,
+                    expectedOutcome = "Target double-tapped naturally",
+                    risk = classifyRisk(instruction)
+                )
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Re-observe screen after double-tap",
+                    tool = ToolKind.OBSERVE_SCREEN,
+                    target = "active_window",
+                    expectedOutcome = "Updated screen state captured"
+                )
+            }
+            lower.contains("long press ") || lower.contains("long click ") ||
+                lower.contains("hold ") || lower.contains("tekan lama ") -> {
+                val targetLabel = instruction
+                    .replace(Regex("""^(long press|long click|hold|tekan lama)\s+""", RegexOption.IGNORE_CASE), "")
+                    .trim()
+                    .ifBlank { instruction }
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Long-press \"$targetLabel\"",
+                    tool = ToolKind.ACCESSIBILITY_LONG_PRESS,
+                    target = targetLabel,
+                    expectedOutcome = "Context menu or long-press state triggered",
+                    risk = classifyRisk(instruction)
+                )
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Re-observe screen after long-press",
+                    tool = ToolKind.OBSERVE_SCREEN,
+                    target = "active_window",
+                    expectedOutcome = "Updated UI captured"
+                )
+            }
+            lower.startsWith("drag ") || lower.startsWith("seret ") -> {
+                val spec = instruction
+                    .replace(Regex("""^(drag|seret)\s+""", RegexOption.IGNORE_CASE), "")
+                    .trim()
+                    .ifBlank { instruction }
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Drag \"$spec\"",
+                    tool = ToolKind.ACCESSIBILITY_DRAG,
+                    target = spec,
+                    expectedOutcome = "Human curved drag-and-drop executed"
+                )
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Re-observe screen after drag",
+                    tool = ToolKind.OBSERVE_SCREEN,
+                    target = "active_window",
+                    expectedOutcome = "Updated layout captured"
                 )
             }
             lower.contains("tap ") || lower.contains("click ") || lower.contains("klik ") -> {
@@ -301,7 +606,7 @@ class ProtocolAgentCoreBridge : AgentCoreBridge {
                     .trim()
                     .ifBlank { instruction }
                 steps += PlanStep(
-                    stepId = "step_2",
+                    stepId = "step_x",
                     title = "Tap \"$targetLabel\" via Accessibility",
                     tool = ToolKind.ACCESSIBILITY_TAP,
                     target = targetLabel,
@@ -309,25 +614,273 @@ class ProtocolAgentCoreBridge : AgentCoreBridge {
                     risk = classifyRisk(instruction)
                 )
                 steps += PlanStep(
-                    stepId = "step_3",
+                    stepId = "step_x",
                     title = "Re-observe screen to verify action",
                     tool = ToolKind.OBSERVE_SCREEN,
                     target = "active_window",
                     expectedOutcome = "Updated screen state confirmed"
                 )
             }
-            lower.contains("scroll") || lower.contains("gulir") -> {
+            lower.contains("swipe ") || lower.contains("geser ") -> {
+                val spec = instruction
+                    .replace(Regex("""^(swipe|geser)\s+""", RegexOption.IGNORE_CASE), "")
+                    .trim()
+                    .ifBlank { "up" }
                 steps += PlanStep(
-                    stepId = "step_2",
-                    title = "Scroll active screen forward",
+                    stepId = "step_x",
+                    title = "Swipe gesture ($spec)",
+                    tool = ToolKind.ACCESSIBILITY_SWIPE,
+                    target = spec,
+                    expectedOutcome = "Swipe gesture dispatched on screen"
+                )
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Re-observe screen after swipe",
+                    tool = ToolKind.OBSERVE_SCREEN,
+                    target = "active_window",
+                    expectedOutcome = "Updated screen state captured"
+                )
+            }
+            lower.contains("scroll") || lower.contains("gulir") -> {
+                val dir = when {
+                    lower.contains("up") || lower.contains("atas") || lower.contains("back") -> "up"
+                    lower.contains("left") || lower.contains("kiri") -> "left"
+                    lower.contains("right") || lower.contains("kanan") -> "right"
+                    else -> "down"
+                }
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Scroll active screen ($dir)",
                     tool = ToolKind.ACCESSIBILITY_SCROLL,
-                    target = "forward",
-                    expectedOutcome = "Scrollable container advanced"
+                    target = dir,
+                    expectedOutcome = "Scrollable container advanced ($dir)"
+                )
+            }
+            lower.contains("recents") || lower.contains("recent apps") || lower.contains("aplikasi terbaru") -> {
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Open Recent Apps switcher",
+                    tool = ToolKind.ACCESSIBILITY_RECENTS,
+                    target = "system_recents",
+                    expectedOutcome = "Recent apps overview opened"
+                )
+            }
+            lower.contains("quick settings") || lower.contains("notifications") ||
+                lower.contains("notifikasi") || lower.contains("panel kontrol") -> {
+                val targetPanel = if (lower.contains("quick") || lower.contains("kontrol")) "quick_settings" else "notifications"
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Open $targetPanel panel",
+                    tool = ToolKind.OPEN_NOTIFICATIONS,
+                    target = targetPanel,
+                    expectedOutcome = "System $targetPanel panel expanded"
+                )
+            }
+            lower == "home" || lower.contains("go home") || lower.contains("ke home") || lower.contains("beranda") -> {
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Navigate to Home screen",
+                    tool = ToolKind.ACCESSIBILITY_HOME,
+                    target = "system_home",
+                    expectedOutcome = "Device returned to launcher Home"
+                )
+            }
+            lower == "back" || lower.contains("go back") || lower.contains("kembali") -> {
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Navigate back via Accessibility",
+                    tool = ToolKind.ACCESSIBILITY_BACK,
+                    target = "system_back",
+                    expectedOutcome = "Navigated to previous screen"
+                )
+            }
+            lower.startsWith("share ") || lower.startsWith("bagikan ") -> {
+                val rawPayload = instruction
+                    .replace(Regex("""^(share|bagikan)\s+""", RegexOption.IGNORE_CASE), "")
+                    .trim()
+                    .ifBlank { "Shared from D.A.I" }
+                val payload = when (rawPayload.lowercase()) {
+                    "summary", "result", "output", "this", "ringkasan", "hasil" -> "@last_output"
+                    "screen", "screen text", "layar" -> "@screen_text"
+                    "clipboard" -> "@clipboard"
+                    else -> rawPayload
+                }
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Share content via Android sheet",
+                    tool = ToolKind.SYSTEM_SHARE,
+                    target = payload,
+                    parametersJson = moshi.adapter(Map::class.java).toJson(mapOf("text" to payload)),
+                    expectedOutcome = "Android Share sheet launched"
+                )
+            }
+            lower.startsWith("dial ") || lower.startsWith("telepon ") || lower.contains("open dialer") -> {
+                val num = instruction
+                    .replace(Regex("""^(dial|telepon|open dialer)\s*""", RegexOption.IGNORE_CASE), "")
+                    .trim()
+                    .ifBlank { "open" }
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Open Phone Dialer",
+                    tool = ToolKind.OPEN_DIALER,
+                    target = num,
+                    expectedOutcome = "Android dialer opened with number pre-filled"
+                )
+            }
+            lower.contains("clipboard") || lower.startsWith("copy ") || lower.startsWith("salin ") -> {
+                val isCopy = (lower.startsWith("copy ") || lower.startsWith("salin ")) && !lower.contains("clipboard")
+                val rawClipText = instruction
+                    .replace(Regex("""^(copy|salin)\s+""", RegexOption.IGNORE_CASE), "")
+                    .trim()
+                val clipText = when (rawClipText.lowercase()) {
+                    "summary", "result", "output", "this", "ringkasan", "hasil" -> "@last_output"
+                    "screen", "screen text", "layar" -> "@screen_text"
+                    else -> rawClipText
+                }
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = if (isCopy) "Copy text to Clipboard" else "Read Android Clipboard",
+                    tool = ToolKind.CLIPBOARD_ACTION,
+                    target = if (isCopy) "copy" else "read",
+                    parametersJson = if (isCopy) moshi.adapter(Map::class.java).toJson(mapOf("text" to clipText)) else "{}",
+                    expectedOutcome = if (isCopy) "Text copied to system clipboard" else "Clipboard contents retrieved"
+                )
+            }
+            lower.contains("volume") || lower == "mute" || lower == "unmute" ||
+                lower.contains("play music") || lower.contains("pause music") ||
+                lower.contains("next track") || lower.contains("previous track") || lower.contains("suara") -> {
+                val cmd = when {
+                    lower.contains("mute") && !lower.contains("unmute") -> "mute"
+                    lower.contains("unmute") -> "unmute"
+                    lower.contains("down") || lower.contains("lower") || lower.contains("turun") || lower.contains("kecil") -> "volume_down"
+                    lower.contains("next") -> "media_next"
+                    lower.contains("prev") -> "media_previous"
+                    lower.contains("play") || lower.contains("pause") -> "media_play_pause"
+                    else -> "volume_up"
+                }
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Media & Volume control ($cmd)",
+                    tool = ToolKind.DEVICE_VOLUME_MEDIA,
+                    target = cmd,
+                    expectedOutcome = "Device audio/media control executed"
+                )
+            }
+            lower.contains("wifi settings") || lower.contains("bluetooth settings") ||
+                lower.contains("display settings") || lower.contains("battery settings") ||
+                lower.contains("sound settings") || lower.contains("location settings") ||
+                lower.contains("apps settings") || lower.contains("security settings") ||
+                lower.contains("developer settings") || lower.contains("accessibility settings") ||
+                lower.contains("open settings") || lower.contains("buka pengaturan") -> {
+                val section = when {
+                    lower.contains("wifi") -> "wifi"
+                    lower.contains("bluetooth") -> "bluetooth"
+                    lower.contains("display") -> "display"
+                    lower.contains("battery") -> "battery"
+                    lower.contains("sound") -> "sound"
+                    lower.contains("location") -> "location"
+                    lower.contains("apps") -> "apps"
+                    lower.contains("security") -> "security"
+                    lower.contains("developer") -> "developer"
+                    lower.contains("accessibility") -> "accessibility"
+                    else -> "main"
+                }
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Open Android $section settings",
+                    tool = ToolKind.OPEN_SYSTEM_SETTINGS,
+                    target = section,
+                    expectedOutcome = "Target system settings screen opened"
+                )
+            }
+            lower.startsWith("open app ") || lower.startsWith("buka app ") || lower.startsWith("launch ") ||
+                (lower.startsWith("buka ") && !lower.contains(".") && !lower.contains("http")) ||
+                (lower.startsWith("open ") && !lower.contains(".") && !lower.contains("http")) -> {
+                val appTarget = instruction
+                    .replace(Regex("""^(open app|buka app|launch|buka|open)\s+""", RegexOption.IGNORE_CASE), "")
+                    .trim()
+                    .ifBlank { instruction }
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Launch \"$appTarget\"",
+                    tool = ToolKind.OPEN_APP,
+                    target = appTarget,
+                    expectedOutcome = "Target application launched to foreground"
+                )
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Observe launched app screen",
+                    tool = ToolKind.OBSERVE_SCREEN,
+                    target = "active_window",
+                    expectedOutcome = "Foreground app UI captured"
+                )
+            }
+            lower.startsWith("recall ") || lower.contains("search memory") || lower.contains("cari memori") -> {
+                val q = instruction
+                    .replace(Regex("""^(recall|search memory|cari memori)\s*[:\-]?\s*""", RegexOption.IGNORE_CASE), "")
+                    .trim()
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Search saved Memory",
+                    tool = ToolKind.SEARCH_MEMORY,
+                    target = q.ifBlank { instruction },
+                    expectedOutcome = "Matching memory facts retrieved"
+                )
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Synthesize recalled context",
+                    tool = ToolKind.SUMMARIZE_CONTEXT,
+                    target = "memory_observation",
+                    expectedOutcome = "Answer grounded in Memory"
+                )
+            }
+            lower.contains("remember ") || lower.contains("save memory") || lower.contains("ingat ") || lower.contains("catat ") -> {
+                val rawNote = instruction
+                    .replace(Regex("""^(remember|save memory|ingat|catat)\s*[:\-]?\s*""", RegexOption.IGNORE_CASE), "")
+                    .trim()
+                    .ifBlank { instruction }
+                val note = when (rawNote.lowercase()) {
+                    "summary", "result", "output", "ringkasan", "hasil" -> "@last_output"
+                    "screen", "screen text", "this", "layar" -> "@screen_text"
+                    "clipboard" -> "@clipboard"
+                    else -> rawNote
+                }
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Save note to approved Memory",
+                    tool = ToolKind.SAVE_MEMORY,
+                    target = note,
+                    expectedOutcome = "Fact persisted cleanly in Memory store"
+                )
+            }
+            lower.contains("browser") || lower.contains("search") ||
+                lower.contains("cari") || lower.contains("web") -> {
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Open or navigate target web page",
+                    tool = ToolKind.BROWSER_OPEN,
+                    target = extractUrlOrSearch(instruction),
+                    expectedOutcome = "Target page loaded in D.A.I Browser"
+                )
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Extract page content and verify outcome",
+                    tool = ToolKind.BROWSER_EXTRACT,
+                    target = "document_body",
+                    expectedOutcome = "Page content extracted and summarized"
+                )
+                steps += PlanStep(
+                    stepId = "step_x",
+                    title = "Synthesize grounded task summary",
+                    tool = ToolKind.SUMMARIZE_CONTEXT,
+                    target = "browser_observation",
+                    expectedOutcome = "Verified response ready for user",
+                    risk = classifyRisk(instruction)
                 )
             }
             else -> {
                 steps += PlanStep(
-                    stepId = "step_2",
+                    stepId = "step_x",
                     title = "Analyze observation and produce grounded answer",
                     tool = ToolKind.SUMMARIZE_CONTEXT,
                     target = "observation",
@@ -346,9 +899,19 @@ class ProtocolAgentCoreBridge : AgentCoreBridge {
 
         when (step.tool) {
             ToolKind.ACCESSIBILITY_TAP,
+            ToolKind.FIND_AND_TAP,
+            ToolKind.ACCESSIBILITY_DOUBLE_TAP,
+            ToolKind.ACCESSIBILITY_LONG_PRESS,
+            ToolKind.ACCESSIBILITY_DRAG,
             ToolKind.ACCESSIBILITY_SCROLL,
+            ToolKind.ACCESSIBILITY_SWIPE,
             ToolKind.ACCESSIBILITY_INPUT,
-            ToolKind.ACCESSIBILITY_BACK -> {
+            ToolKind.ACCESSIBILITY_PRESS_ENTER,
+            ToolKind.ACCESSIBILITY_CLEAR_TEXT,
+            ToolKind.ACCESSIBILITY_BACK,
+            ToolKind.ACCESSIBILITY_HOME,
+            ToolKind.ACCESSIBILITY_RECENTS,
+            ToolKind.OPEN_NOTIFICATIONS -> {
                 if (!perms.accessibilityEnabled) {
                     return ValidationOutcome(
                         allowed = false,

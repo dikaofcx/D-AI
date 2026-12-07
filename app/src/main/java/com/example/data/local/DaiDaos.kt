@@ -86,6 +86,12 @@ interface MemoryDao {
     @Query("SELECT * FROM memory_entries WHERE title LIKE '%' || :query || '%' OR content LIKE '%' || :query || '%' ORDER BY createdAt DESC")
     fun searchMemory(query: String): Flow<List<MemoryEntity>>
 
+    @Query("SELECT * FROM memory_entries ORDER BY createdAt DESC LIMIT :limit")
+    suspend fun getRecentMemoryOnce(limit: Int = 8): List<MemoryEntity>
+
+    @Query("SELECT * FROM memory_entries WHERE title LIKE '%' || :query || '%' OR content LIKE '%' || :query || '%' OR category LIKE '%' || :query || '%' ORDER BY createdAt DESC LIMIT :limit")
+    suspend fun searchMemoryOnce(query: String, limit: Int = 8): List<MemoryEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertMemory(entry: MemoryEntity)
 

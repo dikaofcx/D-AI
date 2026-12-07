@@ -2,6 +2,7 @@ package com.example.browser
 
 import android.webkit.CookieManager
 import android.webkit.WebView
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -9,8 +10,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONObject
 import java.net.URI
+import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
 data class BrowserUiState(
@@ -45,6 +50,17 @@ class InternalWebViewBrowserAdapter : BrowserAdapter {
     @Volatile
     private var webView: WebView? = null
 
+    @Volatile
+    private var pageLoadDeferred: CompletableDeferred<Unit>? = null
+
+    private val httpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
+
     fun attachWebView(view: WebView) {
         webView = view
         _state.update { it.copy(isWebViewAttached = true) }
@@ -53,7 +69,9 @@ class InternalWebViewBrowserAdapter : BrowserAdapter {
     fun detachWebView(view: WebView) {
         if (webView === view) {
             webView = null
-            _state.update { it.copy(isWebViewAttached = false) }
+            pageLoadDeferred?.complete(Unit)
+            pageLoadDeferred = null
+            _state.update { it.copy(isWebViewAttached = false, isLoading = false) }
         }
     }
 
@@ -68,6 +86,20 @@ class InternalWebViewBrowserAdapter : BrowserAdapter {
                 canGoForward = canForward
             )
         }
+        if (progress >= 100) {
+            pageLoadDeferred?.complete(Unit)
+        }
+    }
+
+    fun onPageError(description: String?) {
+        pageLoadDeferred?.complete(Unit)
+        _state.update {
+            it.copy(
+                isLoading = false,
+                progress = 0,
+                lastActionStatus = description?.takeIf { d -> d.isNotBlank() } ?: "Web page load failed"
+            )
+        }
     }
 
     fun isSafeWebUrl(raw: String): Boolean {
@@ -79,41 +111,97 @@ class InternalWebViewBrowserAdapter : BrowserAdapter {
         }
     }
 
-    override suspend fun openUrl(url: String): Result<String> = withContext(Dispatchers.Main) {
+    override suspend fun openUrl(url: String): Result<String> {
         val normalized = if (!url.startsWith("http://") && !url.startsWith("https://")) {
             "https://$url"
         } else url
 
         if (!isSafeWebUrl(normalized)) {
-            return@withContext Result.failure(IllegalArgumentException("Only http/https URLs are permitted."))
+            return Result.failure(IllegalArgumentException("Only http/https URLs are permitted."))
         }
-        _state.update { it.copy(currentUrl = normalized, lastActionStatus = "Opening $normalized") }
+        _state.update { it.copy(currentUrl = normalized, extractedText = "", lastActionStatus = "Opening $normalized") }
+
         val view = webView
-        if (view != null) {
-            view.loadUrl(normalized)
+        return if (view != null) {
+            val loadSignal = CompletableDeferred<Unit>().also { pageLoadDeferred = it }
+            withContext(Dispatchers.Main) {
+                view.loadUrl(normalized)
+            }
+            withTimeoutOrNull(8000L) {
+                loadSignal.await()
+            }
             Result.success("Loaded $normalized in D.A.I Browser")
         } else {
-            Result.success("Queued URL $normalized (open Browser tab to view live render)")
+            // Headless fetch so tasks launched from Home or Floating Overlay still work seamlessly
+            val fetched = fetchReadableText(normalized)
+            if (fetched.isSuccess) {
+                val text = fetched.getOrDefault("")
+                _state.update { it.copy(extractedText = text, lastActionStatus = "Fetched $normalized (${text.length} chars)") }
+                Result.success("Fetched $normalized (${text.length} chars)")
+            } else {
+                Result.success("Queued $normalized (open Browser tab for interactive render)")
+            }
         }
     }
 
-    override suspend fun extractPageText(): Result<String> = withContext(Dispatchers.Main) {
-        val view = webView ?: return@withContext Result.failure(
-            IllegalStateException("Open the Browser screen first so D.A.I can attach to the active WebView.")
-        )
-        val js = "(function(){ return document.body ? document.body.innerText.slice(0, 6000) : ''; })();"
-        val raw = evalJs(view, js)
-        val cleaned = unescapeJsString(raw).trim()
-        _state.update {
-            it.copy(
-                extractedText = cleaned,
-                lastActionStatus = "Extracted ${cleaned.length} chars from ${it.currentUrl}"
-            )
+    override suspend fun extractPageText(): Result<String> {
+        val view = webView
+        if (view != null) {
+            val cleaned = withContext(Dispatchers.Main) {
+                val js = "(function(){ return document.body ? document.body.innerText.slice(0, 6000) : ''; })();"
+                unescapeJsString(evalJs(view, js)).trim()
+            }
+            if (cleaned.isNotBlank()) {
+                _state.update {
+                    it.copy(
+                        extractedText = cleaned,
+                        lastActionStatus = "Extracted ${cleaned.length} chars from ${it.currentUrl}"
+                    )
+                }
+                return Result.success(cleaned)
+            }
         }
-        if (cleaned.isBlank()) {
-            Result.failure(IllegalStateException("Page returned no readable text yet."))
-        } else {
-            Result.success(cleaned)
+
+        val cached = _state.value.extractedText
+        if (cached.isNotBlank()) {
+            return Result.success(cached)
+        }
+
+        val url = _state.value.currentUrl
+        val fetched = fetchReadableText(url)
+        return fetched.onSuccess { text ->
+            _state.update { it.copy(extractedText = text, lastActionStatus = "Extracted ${text.length} chars from $url") }
+        }
+    }
+
+    private suspend fun fetchReadableText(url: String): Result<String> = withContext(Dispatchers.IO) {
+        if (!isSafeWebUrl(url)) {
+            return@withContext Result.failure(IllegalArgumentException("Invalid URL"))
+        }
+        runCatching {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("HTTP ${resp.code} loading $url")
+                }
+                val html = resp.body?.string().orEmpty()
+                val stripped = html
+                    .replace(Regex("(?is)<script[^>]*>.*?</script>"), " ")
+                    .replace(Regex("(?is)<style[^>]*>.*?</style>"), " ")
+                    .replace(Regex("(?is)<noscript[^>]*>.*?</noscript>"), " ")
+                    .replace(Regex("<[^>]+>"), " ")
+                    .replace("&nbsp;", " ")
+                    .replace("&amp;", "&")
+                    .replace("&lt;", "<")
+                    .replace("&gt;", ">")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                if (stripped.isBlank()) throw IllegalStateException("No readable text on $url")
+                stripped.take(6000)
+            }
         }
     }
 
@@ -171,28 +259,34 @@ class InternalWebViewBrowserAdapter : BrowserAdapter {
     }
 
     override fun goBack() {
-        webView?.let { if (it.canGoBack()) it.goBack() }
+        runCatching { webView?.let { if (it.canGoBack()) it.goBack() } }
     }
 
     override fun goForward() {
-        webView?.let { if (it.canGoForward()) it.goForward() }
+        runCatching { webView?.let { if (it.canGoForward()) it.goForward() } }
     }
 
     override fun reload() {
-        webView?.reload()
+        runCatching { webView?.reload() }
     }
 
     override fun clearSession() {
-        CookieManager.getInstance().removeAllCookies(null)
-        CookieManager.getInstance().flush()
-        webView?.clearCache(true)
-        webView?.clearHistory()
+        runCatching {
+            CookieManager.getInstance().removeAllCookies(null)
+            CookieManager.getInstance().flush()
+            webView?.clearCache(true)
+            webView?.clearHistory()
+        }
         _state.update { it.copy(extractedText = "", lastActionStatus = "Session cookies & cache cleared") }
     }
 
     private suspend fun evalJs(view: WebView, script: String): String = suspendCancellableCoroutine { cont ->
-        view.evaluateJavascript(script) { value ->
-            if (cont.isActive) cont.resume(value ?: "")
+        runCatching {
+            view.evaluateJavascript(script) { value ->
+                if (cont.isActive) cont.resume(value ?: "")
+            }
+        }.onFailure {
+            if (cont.isActive) cont.resume("")
         }
     }
 

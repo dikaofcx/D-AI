@@ -244,6 +244,11 @@ class DaiRepository(
         )
     }
 
+    suspend fun getRecentMemoryOnce(limit: Int = 8): List<MemoryEntity> = db.memoryDao().getRecentMemoryOnce(limit)
+
+    suspend fun searchMemoryOnce(query: String, limit: Int = 8): List<MemoryEntity> =
+        if (query.isBlank()) getRecentMemoryOnce(limit) else db.memoryDao().searchMemoryOnce(query, limit)
+
     suspend fun deleteMemory(id: String) = db.memoryDao().deleteMemory(id)
 
     suspend fun clearAllMemory() = db.memoryDao().clearAll()

@@ -18,7 +18,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -40,9 +39,11 @@ import com.example.data.local.TaskCategory
 import com.example.ui.components.DAIBottomSheet
 import com.example.ui.components.DAIButton
 import com.example.ui.components.DAICard
+import com.example.ui.components.DAIFloatingPillChip
 import com.example.ui.components.DAIProviderCard
 import com.example.ui.components.DAITextField
 import com.example.ui.components.DaiButtonStyle
+import com.example.ui.components.LocalDockBottomPadding
 import java.util.UUID
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -71,11 +72,14 @@ fun ProvidersScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = LocalDockBottomPadding.current),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("AI Providers", style = MaterialTheme.typography.headlineMedium)
                     Text(
@@ -147,11 +151,12 @@ private fun ProviderEditorSheet(
         onDismiss = onDismiss
     ) {
         FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             ProviderType.entries.forEach { type ->
-                FilterChip(
+                DAIFloatingPillChip(
+                    label = type.label,
                     selected = selectedType == type,
                     onClick = {
                         selectedType = type
@@ -160,8 +165,7 @@ private fun ProviderEditorSheet(
                             baseUrl = type.defaultBaseUrl
                             endpointPath = type.defaultPath
                         }
-                    },
-                    label = { Text(type.label) }
+                    }
                 )
             }
         }
@@ -261,11 +265,14 @@ fun ModelsScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = LocalDockBottomPadding.current),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Models & Routing", style = MaterialTheme.typography.headlineMedium)
                     Text(
@@ -303,10 +310,13 @@ fun ModelsScreen(
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(selected = true, onClick = {}, label = { Text(categoryLabel) })
-                    if (model.supportsVision) FilterChip(selected = false, onClick = {}, label = { Text("Vision") })
-                    if (model.supportsToolCalling) FilterChip(selected = false, onClick = {}, label = { Text("Tools") })
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    DAIFloatingPillChip(label = categoryLabel, selected = true, onClick = {})
+                    if (model.supportsVision) DAIFloatingPillChip(label = "Vision", selected = false, onClick = {})
+                    if (model.supportsToolCalling) DAIFloatingPillChip(label = "Tools", selected = false, onClick = {})
                 }
                 Spacer(Modifier.height(8.dp))
                 DAIButton(
@@ -339,12 +349,15 @@ private fun ModelEditorSheet(
     DAIBottomSheet(title = "Add Model", onDismiss = onDismiss) {
         Text("Provider", style = MaterialTheme.typography.labelMedium)
         Spacer(Modifier.height(4.dp))
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             providers.forEach { p ->
-                FilterChip(
+                DAIFloatingPillChip(
+                    label = p.displayName,
                     selected = selectedProviderId == p.id,
-                    onClick = { selectedProviderId = p.id },
-                    label = { Text(p.displayName) }
+                    onClick = { selectedProviderId = p.id }
                 )
             }
         }
@@ -354,22 +367,26 @@ private fun ModelEditorSheet(
         DAITextField(value = displayName, onValueChange = { displayName = it }, label = "Display Name")
         Spacer(Modifier.height(8.dp))
         Text("Default Routing Category", style = MaterialTheme.typography.labelMedium)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Spacer(Modifier.height(4.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             TaskCategory.entries.forEach { cat ->
-                FilterChip(
+                DAIFloatingPillChip(
+                    label = cat.label,
                     selected = selectedCategory == cat,
-                    onClick = { selectedCategory = cat },
-                    label = { Text(cat.label) }
+                    onClick = { selectedCategory = cat }
                 )
             }
         }
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Vision Support", modifier = Modifier.weight(1f))
+            Text("Vision Support", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
             Switch(checked = supportsVision, onCheckedChange = { supportsVision = it })
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Tool Calling", modifier = Modifier.weight(1f))
+            Text("Tool Calling", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
             Switch(checked = supportsTools, onCheckedChange = { supportsTools = it })
         }
         Spacer(Modifier.height(12.dp))

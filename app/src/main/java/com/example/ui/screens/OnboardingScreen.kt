@@ -11,14 +11,17 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -79,8 +82,10 @@ fun OnboardingScreen(
             modifier = Modifier
                 .widthIn(max = 640.dp)
                 .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 24.dp),
+                .padding(horizontal = 20.dp, vertical = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             AnimatedVisibility(
@@ -189,38 +194,75 @@ private fun PermissionOnboardingRow(
     testTag: String
 ) {
     DAICard(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(title, style = MaterialTheme.typography.titleSmall)
-                    if (granted) {
-                        Spacer(Modifier.width(6.dp))
-                        Icon(
-                            Icons.Rounded.CheckCircle,
-                            contentDescription = "Granted",
-                            tint = DaiEmerald,
-                            modifier = Modifier.size(16.dp)
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val stackActionBelow = maxWidth < 360.dp
+            if (stackActionBelow) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                        if (granted) {
+                            Icon(
+                                Icons.Rounded.CheckCircle,
+                                contentDescription = "Granted",
+                                tint = DaiEmerald,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        rationale,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (!granted) {
+                        DAIButton(
+                            text = actionLabel,
+                            onClick = onAction,
+                            style = DaiButtonStyle.TONAL,
+                            modifier = Modifier.fillMaxWidth(),
+                            testTag = testTag
                         )
                     }
                 }
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    rationale,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            if (!granted) {
-                DAIButton(
-                    text = actionLabel,
-                    onClick = onAction,
-                    style = DaiButtonStyle.TONAL,
-                    testTag = testTag
-                )
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(title, style = MaterialTheme.typography.titleSmall)
+                            if (granted) {
+                                Spacer(Modifier.width(6.dp))
+                                Icon(
+                                    Icons.Rounded.CheckCircle,
+                                    contentDescription = "Granted",
+                                    tint = DaiEmerald,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            rationale,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (!granted) {
+                        DAIButton(
+                            text = actionLabel,
+                            onClick = onAction,
+                            style = DaiButtonStyle.TONAL,
+                            testTag = testTag
+                        )
+                    }
+                }
             }
         }
     }

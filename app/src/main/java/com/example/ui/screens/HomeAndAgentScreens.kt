@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +21,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -33,7 +38,6 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.RemoveRedEye
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -65,15 +69,18 @@ import com.example.navigation.DaiRoutes
 import com.example.ui.components.DAIButton
 import com.example.ui.components.DAICard
 import com.example.ui.components.DAIFloatingPanel
+import com.example.ui.components.DAIFloatingPillChip
 import com.example.ui.components.DAIModal
 import com.example.ui.components.DAIProgressIndicator
 import com.example.ui.components.DAIStatusIndicator
 import com.example.ui.components.DAITaskCard
 import com.example.ui.components.DAITextField
 import com.example.ui.components.DaiButtonStyle
+import com.example.ui.components.LocalDockBottomPadding
 import com.example.ui.theme.DaiAmber
 import com.example.ui.theme.DaiCoralRed
 import com.example.ui.theme.DaiEmerald
+import com.example.ui.theme.DaiMotion
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -95,9 +102,11 @@ fun HomeScreen(
     val enabledProviderCount = providers.count { it.enabled }
     val taskStatus = agentState.activeTask?.status ?: TaskStatus.IDLE
 
+    val bottomDockPadding = LocalDockBottomPadding.current
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = bottomDockPadding),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
@@ -143,30 +152,34 @@ fun HomeScreen(
                         )
                     }
                     Spacer(Modifier.height(14.dp))
-                    Row(
+                    FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Surface(
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(50),
                             color = Color(0x3338BDF8)
                         ) {
                             Text(
                                 text = activeModel?.displayName ?: "No Active Model",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = Color(0xFFBAE6FD),
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                             )
                         }
                         Surface(
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(50),
                             color = Color(0x22FFFFFF)
                         ) {
                             Text(
                                 text = "$enabledProviderCount provider(s) active",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = Color(0xFFE2E8F0),
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                             )
                         }
                     }
@@ -186,10 +199,24 @@ fun HomeScreen(
                     placeholder = "e.g., Open wikipedia.org and summarize AI safety",
                     singleLine = false,
                     maxLines = 3,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(
+                        onSend = {
+                            if (commandText.isNotBlank()) {
+                                onRunInstruction(commandText)
+                                commandText = ""
+                                onNavigate(DaiRoutes.AGENT)
+                            }
+                        }
+                    ),
                     testTag = "home_command_input"
                 )
                 Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     DAIButton(
                         text = "Run Task",
                         onClick = {
@@ -201,6 +228,7 @@ fun HomeScreen(
                         },
                         icon = Icons.AutoMirrored.Rounded.Send,
                         enabled = commandText.isNotBlank(),
+                        reducedMotion = reducedMotion,
                         modifier = Modifier.weight(1f),
                         testTag = "home_run_button"
                     )
@@ -209,22 +237,31 @@ fun HomeScreen(
                         onClick = onToggleOverlay,
                         style = DaiButtonStyle.TONAL,
                         icon = Icons.Rounded.Layers,
+                        reducedMotion = reducedMotion,
+                        modifier = Modifier.weight(1f),
                         testTag = "home_overlay_toggle_button"
                     )
                 }
             }
         }
 
-        if (agentState.activeTask != null) {
-            item {
-                DAIFloatingPanel(
-                    status = agentState.activeTask.status,
-                    subtitle = agentState.activeTask.originalInstruction,
-                    isPaused = agentState.activeTask.status == TaskStatus.PAUSED,
-                    onPauseResume = onPauseResume,
-                    onEmergencyStop = onEmergencyStop,
-                    onOpenSystemOverlay = { onNavigate(DaiRoutes.AUTOMATION) }
-                )
+        item(key = "home_active_task_panel") {
+            AnimatedVisibility(
+                visible = agentState.activeTask != null,
+                enter = DaiMotion.springRevealEnter(reducedMotion = reducedMotion),
+                exit = DaiMotion.springRevealExit(reducedMotion = reducedMotion)
+            ) {
+                agentState.activeTask?.let { active ->
+                    DAIFloatingPanel(
+                        status = active.status,
+                        subtitle = active.originalInstruction,
+                        isPaused = active.status == TaskStatus.PAUSED,
+                        onPauseResume = onPauseResume,
+                        onEmergencyStop = onEmergencyStop,
+                        onOpenSystemOverlay = { onNavigate(DaiRoutes.AUTOMATION) },
+                        reducedMotion = reducedMotion
+                    )
+                }
             }
         }
 
@@ -235,41 +272,47 @@ fun HomeScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                AssistChip(
+                DAIFloatingPillChip(
+                    label = "Screen Vision & OCR",
                     onClick = { onNavigate(DaiRoutes.SCREEN_VISION) },
-                    label = { Text("Screen Vision & OCR") },
-                    leadingIcon = { Icon(Icons.Rounded.RemoveRedEye, null, Modifier.size(18.dp)) },
-                    modifier = Modifier.testTag("quick_vision_chip")
+                    icon = Icons.Rounded.RemoveRedEye,
+                    reducedMotion = reducedMotion,
+                    testTag = "quick_vision_chip"
                 )
-                AssistChip(
+                DAIFloatingPillChip(
+                    label = "Browser Agent",
                     onClick = { onNavigate(DaiRoutes.BROWSER) },
-                    label = { Text("Browser Agent") },
-                    leadingIcon = { Icon(Icons.Rounded.Public, null, Modifier.size(18.dp)) },
-                    modifier = Modifier.testTag("quick_browser_chip")
+                    icon = Icons.Rounded.Public,
+                    reducedMotion = reducedMotion,
+                    testTag = "quick_browser_chip"
                 )
-                AssistChip(
+                DAIFloatingPillChip(
+                    label = "Live Translation",
                     onClick = { onNavigate(DaiRoutes.TRANSLATION) },
-                    label = { Text("Live Translation") },
-                    leadingIcon = { Icon(Icons.Rounded.Language, null, Modifier.size(18.dp)) },
-                    modifier = Modifier.testTag("quick_translation_chip")
+                    icon = Icons.Rounded.Language,
+                    reducedMotion = reducedMotion,
+                    testTag = "quick_translation_chip"
                 )
-                AssistChip(
+                DAIFloatingPillChip(
+                    label = "Providers",
                     onClick = { onNavigate(DaiRoutes.PROVIDERS) },
-                    label = { Text("Providers") },
-                    leadingIcon = { Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(18.dp)) },
-                    modifier = Modifier.testTag("quick_providers_chip")
+                    icon = Icons.Rounded.AutoAwesome,
+                    reducedMotion = reducedMotion,
+                    testTag = "quick_providers_chip"
                 )
-                AssistChip(
+                DAIFloatingPillChip(
+                    label = "Workflows",
                     onClick = { onNavigate(DaiRoutes.WORKFLOWS) },
-                    label = { Text("Workflows") },
-                    leadingIcon = { Icon(Icons.Rounded.PlayArrow, null, Modifier.size(18.dp)) },
-                    modifier = Modifier.testTag("quick_workflows_chip")
+                    icon = Icons.Rounded.PlayArrow,
+                    reducedMotion = reducedMotion,
+                    testTag = "quick_workflows_chip"
                 )
-                AssistChip(
+                DAIFloatingPillChip(
+                    label = "Memory",
                     onClick = { onNavigate(DaiRoutes.MEMORY) },
-                    label = { Text("Memory") },
-                    leadingIcon = { Icon(Icons.Rounded.Memory, null, Modifier.size(18.dp)) },
-                    modifier = Modifier.testTag("quick_memory_chip")
+                    icon = Icons.Rounded.Memory,
+                    reducedMotion = reducedMotion,
+                    testTag = "quick_memory_chip"
                 )
             }
         }
@@ -314,6 +357,7 @@ fun HomeScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AgentWorkspaceScreen(
     agentState: AgentUiState,
@@ -341,9 +385,11 @@ fun AgentWorkspaceScreen(
         )
     }
 
+    val bottomDockPadding = LocalDockBottomPadding.current
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = bottomDockPadding),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
@@ -362,10 +408,23 @@ fun AgentWorkspaceScreen(
                     onValueChange = { prompt = it },
                     label = "New Task Instruction",
                     placeholder = "Summarize active screen, navigate URL, or tap UI target",
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(
+                        onSend = {
+                            if (prompt.isNotBlank()) {
+                                onRunInstruction(prompt)
+                                prompt = ""
+                            }
+                        }
+                    ),
                     testTag = "agent_instruction_input"
                 )
                 Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     DAIButton(
                         text = "Execute",
                         onClick = {
@@ -442,7 +501,7 @@ fun AgentWorkspaceScreen(
                     Spacer(Modifier.height(10.dp))
                     val doneSteps = task.planSteps.count { it.status == StepStatus.VERIFIED }
                     val progress = if (task.planSteps.isEmpty()) null else doneSteps.toFloat() / task.planSteps.size.toFloat()
-                    DAIProgressIndicator(progress = progress)
+                    DAIProgressIndicator(progress = progress, reducedMotion = reducedMotion)
                     Spacer(Modifier.height(6.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
@@ -457,6 +516,7 @@ fun AgentWorkspaceScreen(
                                 onClick = onCancel,
                                 style = DaiButtonStyle.OUTLINE,
                                 icon = Icons.Rounded.Cancel,
+                                reducedMotion = reducedMotion,
                                 testTag = "agent_cancel_button"
                             )
                         }
@@ -464,11 +524,16 @@ fun AgentWorkspaceScreen(
                 }
             }
 
-            if (agentState.latestOutput.isNotBlank()) {
-                item {
+            item(key = "agent_verified_output") {
+                AnimatedVisibility(
+                    visible = agentState.latestOutput.isNotBlank(),
+                    enter = DaiMotion.springRevealEnter(reducedMotion = reducedMotion),
+                    exit = DaiMotion.springRevealExit(reducedMotion = reducedMotion)
+                ) {
                     DAICard(
                         modifier = Modifier.fillMaxWidth(),
-                        borderColor = DaiEmerald.copy(alpha = 0.5f)
+                        borderColor = DaiEmerald.copy(alpha = 0.5f),
+                        reducedMotion = reducedMotion
                     ) {
                         Text("Verified Output", style = MaterialTheme.typography.titleSmall, color = DaiEmerald)
                         Spacer(Modifier.height(6.dp))
@@ -482,15 +547,19 @@ fun AgentWorkspaceScreen(
             }
 
             items(task.planSteps, key = { it.stepId }) { step ->
-                DAICard(modifier = Modifier.fillMaxWidth()) {
+                DAICard(modifier = Modifier.fillMaxWidth(), reducedMotion = reducedMotion) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        val iconTint = when (step.status) {
-                            StepStatus.VERIFIED -> DaiEmerald
-                            StepStatus.FAILED -> DaiCoralRed
-                            StepStatus.AWAITING_CONFIRMATION -> DaiAmber
-                            StepStatus.RUNNING -> MaterialTheme.colorScheme.primary
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                        }
+                        val iconTint by animateColorAsState(
+                            targetValue = when (step.status) {
+                                StepStatus.VERIFIED -> DaiEmerald
+                                StepStatus.FAILED -> DaiCoralRed
+                                StepStatus.AWAITING_CONFIRMATION -> DaiAmber
+                                StepStatus.RUNNING -> MaterialTheme.colorScheme.primary
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            animationSpec = DaiMotion.colorSpec(reducedMotion),
+                            label = "step_status_tint"
+                        )
                         Icon(
                             imageVector = if (step.status == StepStatus.FAILED) Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircle,
                             contentDescription = step.status.name,
@@ -518,7 +587,10 @@ fun AgentWorkspaceScreen(
                 Text("Live Event Timeline", style = MaterialTheme.typography.titleMedium)
             }
 
-            items(agentState.events.reversed().take(15)) { ev ->
+            items(
+                items = agentState.events.asReversed().take(15),
+                key = { ev -> System.identityHashCode(ev) }
+            ) { ev ->
                 val line = when (ev) {
                     is AgentEvent.AgentStarted -> "AgentStarted: ${ev.objective}"
                     is AgentEvent.ObservationReady -> "ObservationReady: ${ev.observationId}"
