@@ -80,7 +80,7 @@ jobs:
       - name: Run Android unit and Robolectric tests
         run: ./gradlew :app:testDebugUnitTest --no-configuration-cache
       - name: Restore consistent CI signing keystore cache
-        if: github.event_name != 'pull_request' && secrets.KEYSTORE_BASE64 == ''
+        if: github.event_name != 'pull_request'
         uses: actions/cache@v4
         with:
           path: ~/.dai-ci-keystore

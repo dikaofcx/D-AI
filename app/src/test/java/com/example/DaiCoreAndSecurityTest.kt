@@ -574,13 +574,13 @@ class DaiCoreAndSecurityTest {
 
     @Test
     fun githubAppUpdaterParsesReleasesValidatesUrlsAndComparesVersions() {
-        assertTrue(com.example.update.GitHubAppUpdater.isValidRepoSlug("dikacodefx/D-AI"))
-        assertFalse(com.example.update.GitHubAppUpdater.isValidRepoSlug("https://github.com/dikacodefx/D-AI"))
+        assertTrue(com.example.update.GitHubAppUpdater.isValidRepoSlug("dikaofcx/D-AI"))
+        assertFalse(com.example.update.GitHubAppUpdater.isValidRepoSlug("https://github.com/dikaofcx/D-AI"))
         assertFalse(com.example.update.GitHubAppUpdater.isValidRepoSlug("onlyowner"))
 
-        assertTrue(com.example.update.GitHubAppUpdater.isAllowedDownloadUrl("https://github.com/dikacodefx/D-AI/releases/download/v1.0.12/DAI-v1.0.12-release.apk"))
+        assertTrue(com.example.update.GitHubAppUpdater.isAllowedDownloadUrl("https://github.com/dikaofcx/D-AI/releases/download/v1.0.12/DAI-v1.0.12-release.apk"))
         assertTrue(com.example.update.GitHubAppUpdater.isAllowedDownloadUrl("https://objects.githubusercontent.com/github-production-release-asset/123.apk"))
-        assertFalse(com.example.update.GitHubAppUpdater.isAllowedDownloadUrl("http://github.com/dikacodefx/D-AI/app.apk"))
+        assertFalse(com.example.update.GitHubAppUpdater.isAllowedDownloadUrl("http://github.com/dikaofcx/D-AI/app.apk"))
         assertFalse(com.example.update.GitHubAppUpdater.isAllowedDownloadUrl("https://evil.example.com/fake.apk"))
 
         val releaseJson = """
@@ -588,19 +588,19 @@ class DaiCoreAndSecurityTest {
               "tag_name": "v1.0.12",
               "name": "D.A.I Release v1.0.12",
               "body": "Signed release build with auto-updater.",
-              "html_url": "https://github.com/dikacodefx/D-AI/releases/tag/v1.0.12",
+              "html_url": "https://github.com/dikaofcx/D-AI/releases/tag/v1.0.12",
               "published_at": "2026-12-07T00:00:00Z",
               "assets": [
                 {
                   "id": 201,
                   "name": "DAI-unsigned.apk",
-                  "browser_download_url": "https://github.com/dikacodefx/D-AI/releases/download/v1.0.12/DAI-unsigned.apk",
+                  "browser_download_url": "https://github.com/dikaofcx/D-AI/releases/download/v1.0.12/DAI-unsigned.apk",
                   "size": 10240000
                 },
                 {
                   "id": 202,
                   "name": "DAI-v1.0.12-release.apk",
-                  "browser_download_url": "https://github.com/dikacodefx/D-AI/releases/download/v1.0.12/DAI-v1.0.12-release.apk",
+                  "browser_download_url": "https://github.com/dikaofcx/D-AI/releases/download/v1.0.12/DAI-v1.0.12-release.apk",
                   "size": 15728640
                 }
               ]

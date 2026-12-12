@@ -13,8 +13,8 @@ Master engineering guide, architecture reference, release/versioning policy, and
 | **Android `applicationId`** | `com.aistudio.daiassistant.dkmxpq` | **DO NOT CHANGE** after initial setup; changing it breaks upgrades and signing continuity. |
 | **Android `namespace`** | `com.example` | **DO NOT CHANGE** or rename `app/src/main/java/com/example/` directories. |
 | **Root Gradle Project Name** | `DAI` | Defined in `settings.gradle.kts`. |
-| **Current Version Policy** | Defined in `/version.properties` (`1.1.0`, base `VERSION_CODE=110`) | **MANDATORY:** Bump `VERSION_PATCH`/`VERSION_MINOR`, `VERSION_CODE`, and `RELEASE_SUMMARY` on every fix or feature release. |
-| **Default GitHub Repo** | `dikacodefx/D-AI` | Overridden automatically in CI by `GITHUB_REPOSITORY` -> `BuildConfig.DEFAULT_GITHUB_REPO`. |
+| **Current Version Policy** | Defined in `/version.properties` (`1.1.2`, base `VERSION_CODE=112`) | **MANDATORY:** Bump `VERSION_PATCH`/`VERSION_MINOR`, `VERSION_CODE`, and `RELEASE_SUMMARY` on every fix or feature release. |
+| **Default GitHub Repo** | `dikaofcx/D-AI` | Overridden automatically in CI by `GITHUB_REPOSITORY` -> `BuildConfig.DEFAULT_GITHUB_REPO`. |
 | **Deep Link URI** | `dai://update/install?tag=<tag>&autoDownload=<bool>` | Handled by `.MainActivity` (`singleTop`). |
 | **Min SDK** | `29` (Android 10) | Required for `PackageInstaller` modern flows, scoped app dirs, `AccessibilityService` gestures. |
 | **Compile SDK** | `36` (`release(36) { minorApiLevel = 1 }`) | Android 16 / 16+ preview SDK alignment. |
@@ -30,7 +30,7 @@ Master engineering guide, architecture reference, release/versioning policy, and
 - `BuildConfig.APPLICATION_ID` (`"com.aistudio.daiassistant.dkmxpq"`)
 - `BuildConfig.VERSION_NAME` (`"<MAJOR>.<MINOR>.<PATCH>"` locally or `"<MAJOR>.<MINOR>.<PATCH>.<GITHUB_RUN_NUMBER>"` in CI)
 - `BuildConfig.VERSION_CODE` (`VERSION_CODE` locally or `VERSION_CODE + GITHUB_RUN_NUMBER` in CI)
-- `BuildConfig.DEFAULT_GITHUB_REPO` (`"dikacodefx/D-AI"`)
+- `BuildConfig.DEFAULT_GITHUB_REPO` (`"dikaofcx/D-AI"`)
 - `BuildConfig.RELEASE_CHANNEL` (from `version.properties`, e.g., `"stable"`)
 - `BuildConfig.RELEASE_SUMMARY` (from `version.properties`)
 - `BuildConfig.GIT_COMMIT_SHA` (`GITHUB_SHA` 7-char prefix or `"local"`)

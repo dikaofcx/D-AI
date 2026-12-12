@@ -92,7 +92,7 @@ class GitHubAppUpdater(
     ): Result<GitHubReleaseInfo?> = withContext(Dispatchers.IO) {
         val cleanSlug = repoSlug.trim()
         if (!isValidRepoSlug(cleanSlug)) {
-            val msg = "Invalid GitHub repo format. Use owner/repo (e.g. dikacodefx/D-AI)."
+            val msg = "Invalid GitHub repo format. Use owner/repo (e.g. dikaofcx/D-AI)."
             if (!silent) {
                 _state.update { it.copy(isChecking = false, error = msg, statusMessage = msg) }
             }

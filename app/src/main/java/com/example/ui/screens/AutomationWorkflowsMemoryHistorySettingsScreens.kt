@@ -595,7 +595,7 @@ fun SettingsScreen(
                         value = repoDraft,
                         onValueChange = { repoDraft = it },
                         label = "GitHub Repository (owner/repo)",
-                        placeholder = "dikacodefx/D-AI",
+                        placeholder = "dikaofcx/D-AI",
                         modifier = Modifier.weight(1f),
                         testTag = "settings_github_repo_input"
                     )

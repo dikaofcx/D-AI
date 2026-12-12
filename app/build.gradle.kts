@@ -47,7 +47,7 @@ android {
       ?: baseVersionName
     val resolvedGithubRepo = System.getenv("GITHUB_REPOSITORY")
       ?.takeIf { it.contains("/") }
-      ?: "dikacodefx/D-AI"
+      ?: "dikaofcx/D-AI"
     val resolvedCommitSha = System.getenv("GITHUB_SHA")
       ?.trim()
       ?.take(7)
